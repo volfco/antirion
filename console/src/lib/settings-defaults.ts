@@ -384,6 +384,9 @@ export const SETTINGS_DEFAULTS = {
     catalog: 'bundled',
     on_unpriced: 'reject_if_budgeted',
     report_in_body: false,
+    upstream_import: {
+      enabled: false,
+    },
   },
   catalog: {
     mode: 'extend',

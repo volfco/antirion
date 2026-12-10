@@ -71,8 +71,14 @@ describe('Budgets & pricing', () => {
       onUnpriced: 'reject_if_budgeted',
       catalog: 'bundled',
       inBody: false,
+      upstreamImport: false,
+      upstreamSchedule: '',
     });
     expect(pricingValues({ on_unpriced: 'zero' }).onUnpriced).toBe('zero');
+    expect(pricingValues({ upstream_import: { enabled: true, schedule: '30 4 * * 1' } })).toMatchObject({
+      upstreamImport: true,
+      upstreamSchedule: '30 4 * * 1',
+    });
   });
 
   it('counts unpriced requests as free, writing only on_unpriced', async () => {
@@ -84,6 +90,24 @@ describe('Budgets & pricing', () => {
     await userEvent.click(free);
     await userEvent.click(within(section('Prices')).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(pricing).toEqual([{ spec: { on_unpriced: 'zero' } }]));
+  });
+
+  it('imports provider prices on a schedule, writing only upstream_import', async () => {
+    const pricing = settings('pricing', {});
+    settings('budgets', {});
+    render(<BudgetsPricingSection />);
+    const card = await waitFor(() => section('Prices'));
+    const toggle = within(card).getByRole('switch', { name: /Import prices from provider/ });
+    expect(toggle).not.toBeChecked();
+    const schedule = within(card).getByLabelText('Refresh schedule');
+    expect(schedule).toBeDisabled();
+    await userEvent.click(toggle);
+    expect(schedule).toBeEnabled();
+    await userEvent.type(schedule, '0 4 * * *');
+    await userEvent.click(within(card).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(pricing).toEqual([{ spec: { upstream_import: { enabled: true, schedule: '0 4 * * *' } } }]),
+    );
   });
 
   it('refuses them again from a stored "zero"', async () => {

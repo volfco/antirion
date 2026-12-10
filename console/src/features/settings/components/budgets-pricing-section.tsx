@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 
-import { Field, Select, Switch } from '@/components/ui/form';
+import { Field, Input, Select, Switch } from '@/components/ui/form';
 import { useCan } from '@/components/ui/gate';
 import { LoadError, LoadingRows } from '@/components/ui/states';
 import { SETTINGS_DEFAULTS } from '@/lib/settings-defaults';
@@ -20,15 +20,26 @@ export interface PricingValues {
   onUnpriced: OnUnpriced;
   catalog: Catalog;
   inBody: boolean;
+  upstreamImport: boolean;
+  upstreamSchedule: string;
 }
 
 export function pricingValues(
-  spec: { on_unpriced?: OnUnpriced; catalog?: Catalog; report_in_body?: boolean } | undefined,
+  spec:
+    | {
+        on_unpriced?: OnUnpriced;
+        catalog?: Catalog;
+        report_in_body?: boolean;
+        upstream_import?: { enabled?: boolean; schedule?: string };
+      }
+    | undefined,
 ): PricingValues {
   return {
     onUnpriced: spec?.on_unpriced ?? SETTINGS_DEFAULTS.pricing.on_unpriced,
     catalog: spec?.catalog ?? SETTINGS_DEFAULTS.pricing.catalog,
     inBody: spec?.report_in_body ?? SETTINGS_DEFAULTS.pricing.report_in_body,
+    upstreamImport: spec?.upstream_import?.enabled ?? SETTINGS_DEFAULTS.pricing.upstream_import.enabled,
+    upstreamSchedule: spec?.upstream_import?.schedule ?? '',
   };
 }
 
@@ -36,6 +47,10 @@ const pricingSpec = (v: PricingValues) => ({
   on_unpriced: v.onUnpriced,
   catalog: v.catalog,
   report_in_body: v.inBody,
+  upstream_import: {
+    enabled: v.upstreamImport,
+    ...(v.upstreamSchedule.trim() ? { schedule: v.upstreamSchedule.trim() } : {}),
+  },
 });
 
 /** How requests to a Model without a price are counted, where prices come from and where cost shows. */
@@ -58,9 +73,13 @@ function PricingCard() {
           save={(patch) => save('pricing', patch)}
           canEdit={canEdit}
           saved="Price settings saved"
-          paths={{ 'pricing.on_unpriced': 'onUnpriced', 'pricing.catalog': 'catalog' }}
+          paths={{
+            'pricing.on_unpriced': 'onUnpriced',
+            'pricing.catalog': 'catalog',
+            'pricing.upstream_import.schedule': 'upstreamSchedule',
+          }}
         >
-          {({ values, set, disabled }) => (
+          {({ values, set, errors, disabled }) => (
             <>
               <Choice<OnUnpriced>
                 label="Requests to unpriced models"
@@ -109,6 +128,32 @@ function PricingCard() {
                   way.
                 </Hint>
               </div>
+              <div className="flex flex-col gap-1">
+                <Switch
+                  label="Import prices from provider model lists"
+                  checked={values.upstreamImport}
+                  disabled={disabled}
+                  onChange={(v) => set('upstreamImport', v)}
+                />
+                <Hint>
+                  At startup, on the schedule and whenever a provider is listed or tested, a price a provider
+                  returns with its models is written to the model prices, above the built-in prices. Prices
+                  set by hand are never overwritten, and per-deployment prices still win.
+                </Hint>
+              </div>
+              <Field
+                label="Refresh schedule"
+                error={errors.upstreamSchedule}
+                hint="Five-field cron in UTC, such as 0 3 * * *. Leave blank for nightly at 03:00 UTC."
+              >
+                <Input
+                  mono
+                  value={values.upstreamSchedule}
+                  disabled={disabled || !values.upstreamImport}
+                  placeholder="0 3 * * *"
+                  onChange={(e) => set('upstreamSchedule', e.target.value)}
+                />
+              </Field>
             </>
           )}
         </SettingsForm>

@@ -64,7 +64,11 @@ function money(perMillion: string, unit: TokenUnit): string {
 /** A provider's model as an option: its id, its name, context window and price, and where it's from. */
 function modelOption(m: ProviderModel, unit: TokenUnit): SelectOption {
   const name = m.name && m.name.toLowerCase() !== m.id.toLowerCase() ? m.name : null;
-  const description = [name, contextText(m.context_window), m.listed_by_provider ? null : 'from catalog']
+  const description = [
+    name,
+    contextText(m.context_window),
+    m.listed_by_provider ? (m.price_source === 'upstream' ? 'provider price' : null) : 'from catalog',
+  ]
     .filter(Boolean)
     .join(' · ');
   return {

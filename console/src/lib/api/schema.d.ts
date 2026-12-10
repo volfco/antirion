@@ -5751,15 +5751,7 @@ export interface components {
         };
         PlaygroundSend: {
             project: string;
-            endpoint:
-              | "chat_completions"
-              | "responses"
-              | "messages"
-              | "embeddings"
-              | "speech"
-              | "transcriptions"
-              | "rerank"
-              | "decisions";
+            endpoint: "chat_completions" | "responses" | "messages" | "embeddings" | "speech" | "transcriptions" | "rerank" | "decisions";
             body: Record<string, unknown>;
             stream?: boolean;
         };
@@ -5884,7 +5876,7 @@ export interface components {
                 cache_read: string | null;
                 cache_write: string | null;
             } | null;
-            price_source: "catalog" | "upstream" | null;
+            price_source: ("catalog" | "upstream") | null;
             release_date: string | null;
         };
         ProviderModelList: {
@@ -8645,6 +8637,13 @@ export interface components {
             models?: {
                 [key: string]: components["schemas"]["Price"];
             };
+            upstream_import?: {
+                enabled?: boolean;
+                schedule?: string;
+                models?: {
+                    [key: string]: string;
+                };
+            };
         };
         Catalog: {
             mode?: "extend" | "replace";
@@ -10513,6 +10512,13 @@ export interface components {
                     };
                     models?: {
                         [key: string]: components["schemas"]["Price"];
+                    };
+                    upstream_import?: {
+                        enabled?: boolean;
+                        schedule?: string;
+                        models?: {
+                            [key: string]: string;
+                        };
                     };
                 };
                 PolicyLimits: {
