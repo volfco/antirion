@@ -1,12 +1,11 @@
 # Continue
 
 ## State
-- `main` fast-forwarded to `feat-playground-attachments` (`13595a8`), then upstream pricing
-  import committed on `main` (`fbbdd50`) — local only, not pushed (`main` ahead of origin by 2).
-- Feature: `pricing.upstream_import {enabled, schedule}` cron-refreshes provider model-list
-  prices into `pricing.models`. See `decisions.md` (2026-12-10 entry) and
-  `docs/development.md` (Provider checks section).
+- `main` pushed to `upstream` (`volfco/antirion`) at `da4f20f`: playground-attachments FF,
+  upstream pricing import (`ec40d32`), console pricing settings + `CHANGELOG.md` (`675990b`),
+  playground clock clippy fix (`da4f20f`). The `origin` fork (`johnnyzheng99/antirion`)
+  rejects this credential (403) and was not pushed to.
 
 ## Next
-- Push `main` when ready (operator's call).
-- Follow-ups live in `todo.md`.
+- Nothing pending for the pricing feature. Follow-ups live in `todo.md`
+  (Fireworks live-shape verification, pruning stale imported prices).
