@@ -8915,6 +8915,35 @@
           "additionalProperties": {
             "$ref": "#/$defs/Price"
           }
+        },
+        "upstream_import": {
+          "type": "object",
+          "description": "Import model prices providers return with their model lists into `models` above, at startup, on `schedule`, and whenever a provider is listed or tested. Off unless enabled.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether upstream prices are imported."
+            },
+            "schedule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "description": "Five-field cron expression in UTC at which provider model lists are re-read for prices; default \"0 3 * * *\" when enabled without one."
+            },
+            "models": {
+              "type": "object",
+              "description": "Provenance written by the importer: \"<provider_type>/<upstream_model>\" → the canonical imported price. A `models` entry that no longer matches its record is treated as hand-set and never overwritten.",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

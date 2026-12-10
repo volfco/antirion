@@ -5884,7 +5884,7 @@ export interface components {
                 cache_read: string | null;
                 cache_write: string | null;
             } | null;
-            price_source: "catalog" | null;
+            price_source: "catalog" | "upstream" | null;
             release_date: string | null;
         };
         ProviderModelList: {

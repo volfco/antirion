@@ -25,8 +25,7 @@ use antirion_limits::money::{Dec, Nusd};
 use antirion_limits::usage::{Units, Usage};
 use antirion_providers::listing::{Fetched, Listed, Listing, TestMethod, TestRecord};
 use antirion_providers::{
-    DeploymentRt, Preset, ProviderRt, ProviderType, Publisher, UpstreamAuth, UpstreamCall,
-    UpstreamOp,
+    DeploymentRt, Preset, ProviderRt, ProviderType, Publisher, UpstreamAuth, UpstreamCall, UpstreamOp,
 };
 use axum::response::Response;
 use http::{HeaderValue, Method, StatusCode};
@@ -244,14 +243,17 @@ fn probe(d: &DeploymentRt) -> (UpstreamOp<'static>, Option<Value>, bool) {
     match d.provider.kind {
         k if k.openai_family()
             && k != ProviderType::AzureOpenAi
-            && k != ProviderType::Preset(Preset::Cloudflare) => (
-            UpstreamOp::OpenAi {
-                class: "models",
-                path: "/models",
-            },
-            None,
-            false,
-        ),
+            && k != ProviderType::Preset(Preset::Cloudflare) =>
+        {
+            (
+                UpstreamOp::OpenAi {
+                    class: "models",
+                    path: "/models",
+                },
+                None,
+                false,
+            )
+        }
         k if k.anthropic_api() => (UpstreamOp::Messages, Some(one_token), true),
         ProviderType::Vertex if d.publisher == Publisher::Google => (
             UpstreamOp::GeminiCountTokens,
@@ -568,6 +570,40 @@ fn model_value(id: &str, listed: Option<&Listed>, known: Option<ModelInfo>) -> V
     let mut v = info.to_value();
     if let Some(o) = v.as_object_mut() {
         o.insert("listed_by_provider".into(), Value::Bool(listed.is_some()));
+        if let Some(price) = listed.and_then(|l| l.price.as_ref()) {
+            // The provider's price over the catalog's, field by field; both sides always shown.
+            let known = info.price.as_ref();
+            let pick = |up: &Option<String>, cat: Option<&String>| -> Option<String> {
+                up.clone().or_else(|| cat.cloned())
+            };
+            let mut shown = Map::new();
+            shown.insert(
+                "input".into(),
+                Value::from(pick(&price.input, known.map(|k| &k.input)).unwrap_or_else(|| "0".to_owned())),
+            );
+            shown.insert(
+                "output".into(),
+                Value::from(pick(&price.output, known.map(|k| &k.output)).unwrap_or_else(|| "0".to_owned())),
+            );
+            shown.insert(
+                "cache_read".into(),
+                pick(&price.cache_read, known.and_then(|k| k.cache_read.as_ref()))
+                    .map_or(Value::Null, |s| Value::from(s)),
+            );
+            shown.insert(
+                "cache_write".into(),
+                pick(&price.cache_write, known.and_then(|k| k.cache_write.as_ref()))
+                    .map_or(Value::Null, |s| Value::from(s)),
+            );
+            if let Some(v) = &price.reasoning {
+                shown.insert("reasoning".into(), Value::from(v.as_str()));
+            }
+            if let Some(v) = &price.per_request {
+                shown.insert("per_request".into(), Value::from(v.as_str()));
+            }
+            o.insert("price".into(), Value::Object(shown));
+            o.insert("price_source".into(), Value::from("upstream"));
+        }
     }
     v
 }
@@ -588,6 +624,21 @@ fn result_json(p: &ProviderRt, t: &Tested) -> Value {
         "tested_at": t.at.to_rfc3339_seconds(),
         "upstream_request_id": t.upstream_id,
     })
+}
+
+/// Imports the prices of a just-fetched model list into `pricing.models`, when the upstream
+/// import is enabled; a failure to store them is logged, never failed to the operator.
+async fn import_prices(call: &Call, p: &ProviderRt, models: &[Listed]) {
+    if !call.snap.pricing.settings.upstream_import.enabled {
+        return;
+    }
+    match antirion_runtime::pricing_import::import_listed(&call.rt, p.kind.as_str(), models).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(provider = %p.name, models = n, "upstream model prices were imported"),
+        Err(why) => {
+            tracing::warn!(provider = %p.name, reason = %why, "the imported model prices could not be stored")
+        }
+    }
 }
 
 /// A fingerprint of a saved provider's configuration, which a kept model list must match.
@@ -683,6 +734,7 @@ pub(crate) async fn test(call: &Call, name: &str) -> Result<Response, AdminError
                 models: Arc::new(models.clone()),
             },
         );
+        import_prices(call, p, models).await;
     }
     call.audit_with(
         "POST providers:test",
@@ -830,6 +882,7 @@ pub(crate) async fn models(call: &Call, name: &str) -> Result<Response, AdminErr
                             models: Arc::clone(&models),
                         },
                     );
+                    import_prices(call, p, &models).await;
                     Some((models, now))
                 }
                 Err(f) => {
@@ -948,6 +1001,7 @@ mod tests {
             context_window: Some(10),
             max_output_tokens: None,
             modalities: None,
+            price: None,
         };
         let known = ModelInfo {
             id: "m".into(),

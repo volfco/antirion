@@ -40,6 +40,7 @@ pub mod playground;
 pub mod pools;
 pub mod pressure;
 pub mod pricing;
+pub mod pricing_import;
 pub mod probes;
 pub mod push;
 mod recost;

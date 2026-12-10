@@ -22762,6 +22762,7 @@ components:
           oneOf:
             - enum:
                 - catalog
+                - upstream
             - type: 'null'
         release_date:
           type:

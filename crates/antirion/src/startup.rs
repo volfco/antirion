@@ -669,6 +669,8 @@ pub async fn start(opts: ServeOptions) -> anyhow::Result<Node> {
         !opts.test_mode,
     ));
     rt.tasks
+        .spawn(antirion_runtime::pricing_import::run(Arc::clone(&rt)));
+    rt.tasks
         .spawn(Arc::clone(&rt.admission).watch_memory(rt.shutdown.clone()));
     rt.tasks.spawn(antirion_runtime::wasm::clock(Arc::clone(&rt)));
     antirion_runtime::alerting::spawn(&rt);

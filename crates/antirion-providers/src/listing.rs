@@ -170,6 +170,146 @@ pub struct Listed {
     pub max_output_tokens: Option<u64>,
     /// Input and output modalities, lowercase, where the provider gives them.
     pub modalities: Option<(Vec<String>, Vec<String>)>,
+    /// The price the provider returned for the model, normalized to USD per 1M tokens, when its
+    /// list carries one (see [`upstream_price`]).
+    pub price: Option<UpstreamPrice>,
+}
+
+/// A price a provider returned with its model list, in the internal units (USD per 1M tokens;
+/// `per_request` is USD per request), as decimal strings. A field the provider did not price is
+/// `None`; the importer writes only the fields present, so catalog fields fill the rest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpstreamPrice {
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub cache_read: Option<String>,
+    pub cache_write: Option<String>,
+    pub reasoning: Option<String>,
+    pub per_request: Option<String>,
+}
+
+impl UpstreamPrice {
+    /// The price object of the configuration's price shape (`cache_write` is the five-minute
+    /// write), holding only the fields the provider priced.
+    #[must_use]
+    pub fn to_catalog_value(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        let put = |m: &mut serde_json::Map<String, Value>, k: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                m.insert(k.to_owned(), Value::from(v.as_str()));
+            }
+        };
+        put(&mut m, "input", &self.input);
+        put(&mut m, "output", &self.output);
+        put(&mut m, "cache_read", &self.cache_read);
+        put(&mut m, "cache_write_5m", &self.cache_write);
+        put(&mut m, "reasoning", &self.reasoning);
+        put(&mut m, "per_request", &self.per_request);
+        Value::Object(m)
+    }
+}
+
+/// A decimal from a provider entry, scaled by 10^`zeros`, as a canonical decimal string: exact
+/// string arithmetic, never floating point. Numbers and decimal strings are read; a negative
+/// value (OpenRouter marks router models `-1`), a non-number, or an absurd exponent is refused.
+fn scaled_decimal(v: &Value, zeros: i32) -> Option<String> {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    scaled_decimal_str(&text, zeros)
+}
+
+fn scaled_decimal_str(s: &str, zeros: i32) -> Option<String> {
+    let (mantissa, exp) = match s.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (s, 0),
+    };
+    if exp.unsigned_abs() > 30 {
+        return None;
+    }
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    if int.is_empty() && frac.is_empty()
+        || !int.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{int}{frac}").trim_start_matches('0').to_owned();
+    if digits.is_empty() {
+        return Some("0".to_owned());
+    }
+    let shift = exp - i32::try_from(frac.len()).ok()? + zeros;
+    let items: Vec<char> = digits.chars().collect();
+    let body = |int_part: &str, frac_part: &str| -> String {
+        let frac_part = frac_part.trim_end_matches('0');
+        if frac_part.is_empty() {
+            int_part.to_owned()
+        } else {
+            format!("{int_part}.{frac_part}")
+        }
+    };
+    if shift >= 0 {
+        let mut out = digits;
+        out.push_str(&"0".repeat(shift as usize));
+        Some(body(&out, ""))
+    } else {
+        let split = i32::try_from(items.len()).ok()? + shift;
+        if split > 0 {
+            let split = split as usize;
+            let (int_items, frac_items) = items.split_at(split);
+            let int_part: String = int_items.iter().collect();
+            let frac_part: String = frac_items.iter().collect();
+            Some(body(&int_part, &frac_part))
+        } else {
+            let mut frac_part = "0".repeat(split.unsigned_abs() as usize);
+            frac_part.push_str(&digits);
+            Some(body("0", &frac_part))
+        }
+    }
+}
+
+/// The price of one listed entry, when the provider returned one under `pricing`. The field
+/// names decide the unit, as the vendors document them: `prompt`/`completion` (and DeepInfra's
+/// companions' counterparts) are USD per token and are scaled to per-1M (OpenRouter's
+/// `/api/v1/models` shape); `input`/`output` and `input_tokens`/`output_tokens` are USD per 1M
+/// tokens already (Together, DeepInfra). `request` is USD per request, unscaled. Anything else
+/// — absent, negative, non-numeric — prices nothing.
+fn upstream_price(m: &Value) -> Option<UpstreamPrice> {
+    let p = m.get("pricing")?.as_object()?;
+    let per_token = |k: &str| p.get(k).and_then(|v| scaled_decimal(v, 6));
+    let per_1m = |k: &str| p.get(k).and_then(|v| scaled_decimal(v, 0));
+    let per_token_price = UpstreamPrice {
+        input: per_token("prompt"),
+        output: per_token("completion"),
+        cache_read: per_token("input_cache_read"),
+        cache_write: per_token("input_cache_write"),
+        reasoning: per_token("internal_reasoning"),
+        per_request: p.get("request").and_then(|v| scaled_decimal(v, 0)),
+    };
+    let named = |input: Option<String>, output: Option<String>, cache_read: Option<String>| UpstreamPrice {
+        input,
+        output,
+        cache_read,
+        cache_write: per_1m("cache_write").or_else(|| per_1m("cache_write_5m")),
+        ..UpstreamPrice::default()
+    };
+    let candidates = [
+        named(per_1m("input"), per_1m("output"), per_1m("cache_read")),
+        named(
+            per_1m("input_tokens"),
+            per_1m("output_tokens"),
+            per_1m("cache_read_tokens"),
+        ),
+        per_token_price,
+    ];
+    candidates
+        .into_iter()
+        .find(|c| c.input.is_some() || c.output.is_some())
 }
 
 /// One page of a list.
@@ -252,6 +392,7 @@ fn parse_openai(v: &Value) -> Result<Page, ParseError> {
                 ),
                 max_output_tokens: number(m, &["max_output_tokens", "max_completion_tokens"]),
                 modalities: None,
+                price: upstream_price(m),
             })
         })
         .collect();
@@ -270,6 +411,7 @@ fn parse_azure(v: &Value) -> Result<Page, ParseError> {
         .filter_map(|m| {
             Some(Listed {
                 id: text(m, &["id"])?,
+                price: upstream_price(m),
                 ..Listed::default()
             })
         })
@@ -294,6 +436,7 @@ fn parse_mistral(v: &Value) -> Result<Page, ParseError> {
                 id: text(m, &["id"])?,
                 name: text(m, &["name"]).filter(|n| Some(n.as_str()) != m.get("id").and_then(Value::as_str)),
                 context_window: number(m, &["max_context_length"]),
+                price: upstream_price(m),
                 ..Listed::default()
             })
         })
@@ -311,6 +454,7 @@ fn parse_anthropic(v: &Value) -> Result<Page, ParseError> {
                 context_window: number(m, &["max_input_tokens"]),
                 max_output_tokens: number(m, &["max_tokens"]),
                 modalities: None,
+                price: upstream_price(m),
             })
         })
         .collect();
@@ -351,6 +495,7 @@ fn parse_gemini(v: &Value) -> Result<Page, ParseError> {
                 context_window: number(m, &["inputTokenLimit"]),
                 max_output_tokens: number(m, &["outputTokenLimit"]),
                 modalities: None,
+                price: upstream_price(m),
             })
         })
         .collect();
@@ -380,6 +525,7 @@ fn parse_cohere(v: &Value) -> Result<Page, ParseError> {
             Some(Listed {
                 id: text(m, &["name"])?,
                 context_window: number(m, &["context_length"]),
+                price: upstream_price(m),
                 ..Listed::default()
             })
         })
@@ -404,6 +550,7 @@ fn parse_bedrock(v: &Value) -> Result<Page, ParseError> {
                 id: text(m, &["modelId"])?,
                 name: text(m, &["modelName"]),
                 modalities: (!input.is_empty() || !output.is_empty()).then_some((input, output)),
+                price: upstream_price(m),
                 ..Listed::default()
             })
         })
@@ -575,6 +722,97 @@ mod tests {
         );
         assert!(parse(Listing::OpenAi, b"{\"error\": {}}").is_err());
         assert!(parse(Listing::OpenAi, b"not json").is_err());
+    }
+
+    #[test]
+    fn upstream_prices_are_read_per_vendor_shape() {
+        // OpenRouter (/api/v1/models): USD per token as decimal strings.
+        let orouter = json!({"data": [
+            {"id": "openai/gpt-4o", "pricing": {"prompt": "0.0000025", "completion": "0.00001",
+                "request": "0", "image": "0", "input_cache_read": "0.00000125",
+                "input_cache_write": "0.000003125", "internal_reasoning": "0.000015"}},
+            {"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
+            {"id": "free/model", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "plain", "pricing": {"prompt": "0.000003"}},
+            {"id": "unpriced", "object": "model"}
+        ]});
+        let p = page(Listing::OpenAi, &orouter);
+        let priced = |id: &str| p.models.iter().find(|m| m.id == id).unwrap().price.clone();
+        let gpt = priced("openai/gpt-4o").unwrap();
+        assert_eq!(
+            (
+                gpt.input.as_deref(),
+                gpt.output.as_deref(),
+                gpt.cache_read.as_deref(),
+                gpt.cache_write.as_deref(),
+                gpt.reasoning.as_deref(),
+                gpt.per_request.as_deref()
+            ),
+            (
+                Some("2.5"),
+                Some("10"),
+                Some("1.25"),
+                Some("3.125"),
+                Some("15"),
+                Some("0")
+            )
+        );
+        assert_eq!(
+            gpt.to_catalog_value(),
+            json!({"input": "2.5", "output": "10", "cache_read": "1.25",
+                   "cache_write_5m": "3.125", "reasoning": "15", "per_request": "0"})
+        );
+        assert_eq!(
+            priced("openrouter/auto"),
+            None,
+            "the -1 router sentinel prices nothing"
+        );
+        assert_eq!(priced("free/model").unwrap().input.as_deref(), Some("0"));
+        let plain = priced("plain").unwrap();
+        assert_eq!(
+            (plain.input.as_deref(), plain.output.as_deref()),
+            (Some("3"), None),
+            "a priced side alone still imports; the catalog fills the rest"
+        );
+        assert_eq!(priced("unpriced"), None);
+
+        // Together: USD per 1M tokens as numbers, beside hourly/finetune fields to ignore.
+        let together = json!({"data": [
+            {"id": "meta-llama/Llama-3.3-70B", "type": "chat",
+             "pricing": {"hourly": 0, "input": 0.18, "output": 0.18, "base": 0, "finetune": 0}}
+        ]});
+        let p = page(Listing::OpenAi, &together);
+        assert_eq!(
+            p.models[0].price.as_ref().map(|x| x.to_catalog_value()),
+            Some(json!({"input": "0.18", "output": "0.18"}))
+        );
+
+        // DeepInfra: USD per 1M tokens under the *_tokens names.
+        let deepinfra = json!({"data": [
+            {"id": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+             "pricing": {"input_tokens": 0.18, "output_tokens": 0.18, "cache_read_tokens": 0.02}}
+        ]});
+        let p = page(Listing::OpenAi, &deepinfra);
+        assert_eq!(
+            p.models[0].price.as_ref().map(|x| x.to_catalog_value()),
+            Some(json!({"input": "0.18", "output": "0.18", "cache_read": "0.02"}))
+        );
+
+        // The generic reader runs on the other listings too, where a vendor adds pricing.
+        let anthropic = json!({"data": [
+            {"id": "claude-x", "pricing": {"input": "3", "output": "15",
+                                            "cache_read": "0.3", "cache_write": "3.75"}}
+        ], "has_more": false});
+        let p = page(Listing::Anthropic, &anthropic);
+        assert_eq!(
+            p.models[0].price.as_ref().map(|x| x.to_catalog_value()),
+            Some(json!({"input": "3", "output": "15", "cache_read": "0.3", "cache_write_5m": "3.75"}))
+        );
+        assert_eq!(scaled_decimal(&json!("3e-6"), 6), Some("3".to_owned()));
+        assert_eq!(scaled_decimal(&json!(0.000003), 6), Some("3".to_owned()));
+        assert_eq!(scaled_decimal(&json!("1.50"), 0), Some("1.5".to_owned()));
+        assert_eq!(scaled_decimal(&json!("-1"), 6), None);
+        assert_eq!(scaled_decimal(&json!("x"), 6), None);
     }
 
     #[test]

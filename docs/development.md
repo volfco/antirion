@@ -1021,6 +1021,21 @@ eligibility filters and the planner the attempt loop reads) and `decide.rs`.
   document at run time through the egress policy (`antirion-runtime/src/catalog_remote.rs`), installs it
   in place of the snapshot (`modelsdev::install`) and rebuilds the serving snapshot; a failed fetch keeps
   the data in use and retries after 15 minutes, and turning it off goes back to the snapshot.
+- **Upstream model prices** (`pricing.upstream_import {enabled, schedule}`, off by default;
+  `antirion-runtime/src/pricing_import.rs`): some providers return a price with each model of
+  their list. The listing parsers read it where the vendor documents it — `pricing.prompt`/
+  `completion` in USD per token (OpenRouter's `/api/v1/models`), scaled exactly to per-1M;
+  `pricing.input`/`output` and DeepInfra's `input_tokens`/`output_tokens` already per-1M — and
+  the importer writes it to `pricing.models["<provider_type>/<model>"]`, above the catalog and
+  below a deployment's own `price`. It runs at startup, on each `schedule` match (five-field
+  cron in UTC, default `0 3 * * *`), and whenever an operator lists or tests a provider; a
+  failed fetch keeps the prices in use and retries after 15 minutes. What it wrote is recorded
+  under `pricing.upstream_import.models` (the canonical price), and only a key still holding
+  its recorded value is ever updated: a hand-set or hand-edited `pricing.models` entry is left
+  alone, and deleting an imported entry opts that model out until its record is removed too
+  (use a deployment's `price` to override per deployment). A token rate over $100k per 1M —
+  a vendor field read with the wrong unit — is not imported. Listed models show the
+  provider's price with `price_source: upstream`.
 
 ## Known gaps in the console backend
 

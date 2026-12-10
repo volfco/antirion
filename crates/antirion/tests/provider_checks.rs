@@ -424,3 +424,124 @@ async fn tests_lists_and_status_of_providers() {
     while tasks.join_next().await.is_some() {}
     mock_task.abort_all();
 }
+
+/// An upstream whose model list carries OpenRouter-shaped pricing (USD per token) for two
+/// models.
+async fn priced_upstream(listener: TcpListener) {
+    let mut connections = JoinSet::new();
+    loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        connections.spawn(async move {
+            let mut buf = [0u8; 8192];
+            let Ok(n) = stream.read(&mut buf).await else {
+                return;
+            };
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let reply = if head.contains("GET /v1/models") {
+                json!({"object": "list", "data": [
+                    {"id": "priced-model", "object": "model",
+                     "pricing": {"prompt": "0.0000025", "completion": "0.00001",
+                                 "input_cache_read": "0.00000125"}},
+                    {"id": "own-model", "object": "model",
+                     "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
+                ]})
+            } else {
+                json!({"error": {"message": "no such path"}})
+            };
+            let reply = reply.to_string();
+            let response = format!(
+                "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_prices_import_into_pricing_models() {
+    let dir = ScratchDir::new("provider-prices");
+    let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock.local_addr().unwrap();
+    let mut mock_task = JoinSet::new();
+    mock_task.spawn(priced_upstream(mock));
+    let config = json!({
+        "version": 1,
+        "server": {"listen": "127.0.0.1:0"},
+        "admin": {"listen": "127.0.0.1:0"},
+        "store": {"embedded": {"path": dir.path().join("data").to_string_lossy()}},
+        "auth": {"admin": {"bootstrap_token": TOKEN}},
+        "pricing": {
+            "upstream_import": {"enabled": true},
+            "models": {"openai/own-model": {"input": "9", "output": "9"}}
+        },
+        "providers": {
+            "p": {"type": "openai", "base_url": format!("http://{mock_addr}/v1"),
+                  "auth": {"api_key": GOOD}}
+        }
+    });
+    let file = dir.path().join("gw.json");
+    std::fs::write(&file, config.to_string()).unwrap();
+    let node = start(ServeOptions {
+        config: Some(file),
+        test_mode: true,
+        no_config: None,
+    })
+    .await
+    .unwrap();
+    let addr = node.admin_addr().unwrap();
+    let shutdown = node.rt.shutdown.clone();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(node.run());
+
+    // The startup refresh (and the test's own listing) import the provider's prices; a price
+    // set by hand in the document is not overwritten.
+    let (status, t) = admin(addr, "POST", "/admin/v1/providers/p:test", None).await;
+    assert_eq!(status, 200, "{t}");
+    assert_eq!(t["ok"], true, "{t}");
+    let priced = t["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "priced-model")
+        .expect("priced-model listed")
+        .clone();
+    assert_eq!(priced["price"]["input"], "2.5", "{priced}");
+    assert_eq!(priced["price"]["output"], "10");
+    assert_eq!(priced["price"]["cache_read"], "1.25");
+    assert_eq!(priced["price_source"], "upstream");
+
+    let (status, pricing) = admin(addr, "GET", "/admin/v1/settings/pricing", None).await;
+    assert_eq!(status, 200, "{pricing}");
+    let spec = &pricing["spec"];
+    assert_eq!(
+        spec["models"]["openai/priced-model"],
+        json!({"input": "2.5", "output": "10", "cache_read": "1.25"}),
+        "{spec}"
+    );
+    assert_eq!(
+        spec["models"]["openai/own-model"],
+        json!({"input": "9", "output": "9"}),
+        "a hand-set price is left alone"
+    );
+    assert_eq!(
+        spec["upstream_import"]["models"]["openai/priced-model"],
+        json!("{\"input\":\"2.5\",\"output\":\"10\",\"cache_read\":\"1.25\"}")
+    );
+    assert_eq!(
+        spec["upstream_import"]["models"].get("openai/own-model"),
+        None,
+        "nothing is recorded for a hand-set price"
+    );
+
+    // Re-testing with the same upstream prices changes nothing further (and does not fail).
+    let (status, t) = admin(addr, "POST", "/admin/v1/providers/p:test", None).await;
+    assert_eq!(status, 200, "{t}");
+    assert_eq!(t["ok"], true, "{t}");
+
+    shutdown.cancel();
+    while tasks.join_next().await.is_some() {}
+    mock_task.abort_all();
+}

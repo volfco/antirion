@@ -200,12 +200,35 @@ pub enum OnUnpriced {
     Zero,
 }
 
+/// The `pricing.upstream_import` settings: prices a provider returns with its model list are
+/// imported into `pricing.models["<provider_type>/<model>"]` at startup, on the schedule, and
+/// whenever an operator lists or tests a provider. Off unless enabled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpstreamImportSettings {
+    pub enabled: bool,
+    /// Five-field cron expression in UTC; [`UpstreamImportSettings::DEFAULT_SCHEDULE`] when the
+    /// setting is enabled without one.
+    pub schedule: Option<String>,
+}
+
+impl UpstreamImportSettings {
+    /// The schedule of an enabled import that names none: nightly at 03:00 UTC.
+    pub const DEFAULT_SCHEDULE: &'static str = "0 3 * * *";
+
+    /// The effective schedule expression.
+    #[must_use]
+    pub fn schedule(&self) -> &str {
+        self.schedule.as_deref().unwrap_or(Self::DEFAULT_SCHEDULE)
+    }
+}
+
 /// The top-level `pricing` settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PricingSettings {
     pub bundled: bool,
     pub on_unpriced: OnUnpriced,
     pub report_in_body: bool,
+    pub upstream_import: UpstreamImportSettings,
     /// Multipliers by level (`organizations`, `teams`, `projects`, `keys`) and name.
     pub multipliers: BTreeMap<String, BTreeMap<String, Dec>>,
     pub tools: BTreeMap<String, Dec>,
@@ -251,6 +274,11 @@ impl PricingSettings {
         {
             models.insert(name.clone(), Price::parse(p)?);
         }
+        let schedule = get(v, &["upstream_import", "schedule"]).and_then(Value::as_str);
+        if let Some(s) = schedule {
+            antirion_config::cron::Cron::parse(s)
+                .map_err(|why| field("pricing.upstream_import.schedule", &why))?;
+        }
         Ok(PricingSettings {
             bundled: get(v, &["catalog"]).and_then(Value::as_str) != Some("none"),
             on_unpriced: match get(v, &["on_unpriced"]).and_then(Value::as_str) {
@@ -264,6 +292,12 @@ impl PricingSettings {
             tools: per_call("tools")?,
             agents: per_call("agents")?,
             models,
+            upstream_import: UpstreamImportSettings {
+                enabled: get(v, &["upstream_import", "enabled"])
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                schedule: schedule.map(str::to_owned),
+            },
         })
     }
 }
@@ -292,5 +326,23 @@ mod tests {
         assert!(!p.bundled);
         assert_eq!(p.multipliers["teams"]["t"], Dec::parse("0.5").unwrap());
         assert!(p.models.contains_key("gpt-4o"));
+        assert!(!p.upstream_import.enabled);
+        let imp = PricingSettings::from_value(Some(
+            &json!({"upstream_import": {"enabled": true, "schedule": "30 4 * * 1"}}),
+        ))
+        .unwrap();
+        assert!(imp.upstream_import.enabled);
+        assert_eq!(imp.upstream_import.schedule(), "30 4 * * 1");
+        let dflt = PricingSettings::from_value(Some(&json!({"upstream_import": {"enabled": true}}))).unwrap();
+        assert_eq!(
+            dflt.upstream_import.schedule(),
+            UpstreamImportSettings::DEFAULT_SCHEDULE
+        );
+        assert!(
+            PricingSettings::from_value(Some(
+                &json!({"upstream_import": {"enabled": true, "schedule": "soon"}})
+            ))
+            .is_err()
+        );
     }
 }

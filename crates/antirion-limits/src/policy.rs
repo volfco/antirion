@@ -75,6 +75,7 @@ impl Default for Policies {
                 tools: BTreeMap::new(),
                 agents: BTreeMap::new(),
                 models: BTreeMap::new(),
+                upstream_import: Default::default(),
             }),
             decls: Vec::new(),
             by_owner: HashMap::new(),

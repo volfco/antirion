@@ -111,6 +111,7 @@ impl PricingRt {
                 tools: Default::default(),
                 agents: Default::default(),
                 models: Default::default(),
+                upstream_import: Default::default(),
             });
         let deployments = doc
             .get("deployments")
