@@ -159,12 +159,14 @@ function Playground() {
       json: m === 'json' && !e.jsonEdited ? pretty(buildBody(composer)) : e.json,
     }));
 
-  useEffect(() => {
-    if (editor.composer.endpoint !== 'decisions' || views.length === 0) return;
+  // The decisions endpoint takes its default model as soon as the catalog views arrive;
+  // adjusting state during render (React's pattern for derived state) instead of in an effect.
+  if (editor.composer.endpoint === 'decisions' && views.length > 0) {
     const next = defaultModelForEndpoint(views, 'decisions', editor.composer.model);
-    if (next === editor.composer.model) return;
-    setEditor((e) => ({ ...e, composer: { ...e.composer, model: next } }));
-  }, [editor.composer.endpoint, editor.composer.model, views]);
+    if (next !== editor.composer.model) {
+      setEditor((e) => (e.composer.model === next ? e : { ...e, composer: { ...e.composer, model: next } }));
+    }
+  }
 
   useEffect(() => {
     if (started.current) return;

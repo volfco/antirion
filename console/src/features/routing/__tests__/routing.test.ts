@@ -318,8 +318,9 @@ describe('routing rules', () => {
         { type: 'fallback', children: ['BACKUP-A', 'BACKUP-B'] },
       ],
     });
-    draft.groups[0]!.targets[0]!.weight = 60;
-    draft.groups[0]!.targets[1]!.weight = 40;
+    const targets = draft.groups[0]?.targets ?? [];
+    if (targets[0]) targets[0].weight = 60;
+    if (targets[1]) targets[1].weight = 40;
     const saved = toRule(draft).target as {
       children: { type: string; children: { weight: number }[] }[];
     };

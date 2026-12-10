@@ -628,7 +628,12 @@ function SettingsFields({
         </Field>
       ) : null}
       {TYPE_BLOCKS.cloudflare(type) ? (
-        <Field label="Account ID" required error={errors.cloudflareAccountId} hint="Your Cloudflare account ID.">
+        <Field
+          label="Account ID"
+          required
+          error={errors.cloudflareAccountId}
+          hint="Your Cloudflare account ID."
+        >
           <Input
             mono
             value={draft.cloudflareAccountId}

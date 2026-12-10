@@ -1,14 +1,6 @@
 /** Composite targets: a fallback chain where each step uses its own strategy over deployments. */
 
-import {
-  isRecord,
-  type Json,
-  leafOf,
-  plainTargets,
-  strategyOf,
-  type Target,
-  targetsOf,
-} from './types';
+import { isRecord, type Json, leafOf, plainTargets, strategyOf, type Target, targetsOf } from './types';
 
 export type SegmentStrategy = 'single' | 'weighted' | 'fallback' | 'least_busy' | 'least_latency';
 
@@ -24,15 +16,27 @@ export const SEGMENT_STRATEGIES: {
   label: string;
   description: string;
 }[] = [
-  { value: 'single', label: 'One deployment', description: 'Every request in this group goes to one deployment.' },
+  {
+    value: 'single',
+    label: 'One deployment',
+    description: 'Every request in this group goes to one deployment.',
+  },
   { value: 'weighted', label: 'Weighted split', description: 'Split traffic across deployments by weight.' },
   {
     value: 'fallback',
     label: 'Try in order',
     description: 'Try each deployment in order when the previous one fails.',
   },
-  { value: 'least_busy', label: 'Least busy', description: 'The deployment with the fewest requests in flight.' },
-  { value: 'least_latency', label: 'Least latency', description: 'The deployment with the lowest recent latency.' },
+  {
+    value: 'least_busy',
+    label: 'Least busy',
+    description: 'The deployment with the fewest requests in flight.',
+  },
+  {
+    value: 'least_latency',
+    label: 'Least latency',
+    description: 'The deployment with the lowest recent latency.',
+  },
 ];
 
 let counter = 0;
@@ -55,10 +59,7 @@ const SEGMENT_STRATEGY_VALUES: SegmentStrategy[] = [
 ];
 
 /** Two groups to start a composite rule from the current flat target draft. */
-export function defaultCompositeSegments(from: {
-  strategy: string;
-  targets: Target[];
-}): TargetSegment[] {
+export function defaultCompositeSegments(from: { strategy: string; targets: Target[] }): TargetSegment[] {
   const firstStrategy = SEGMENT_STRATEGY_VALUES.includes(from.strategy as SegmentStrategy)
     ? (from.strategy as SegmentStrategy)
     : 'weighted';
@@ -67,21 +68,23 @@ export function defaultCompositeSegments(from: {
     key: nextSegmentKey(),
     strategy: firstStrategy,
     targets:
-      picked.length > 0
-        ? from.targets.map((t) => ({ ...t }))
-        : [{ deployment: '', weight: 1, role: '' }],
+      picked.length > 0 ? from.targets.map((t) => ({ ...t })) : [{ deployment: '', weight: 1, role: '' }],
   };
   return [first, blankSegment('fallback')];
 }
 
 export function segmentOfChild(child: Json): TargetSegment | null {
   if (typeof child === 'string') {
-    return { key: nextSegmentKey(), strategy: 'single', targets: [{ deployment: child, weight: 1, role: '' }] };
+    return {
+      key: nextSegmentKey(),
+      strategy: 'single',
+      targets: [{ deployment: child, weight: 1, role: '' }],
+    };
   }
   if (!isRecord(child)) return null;
   const t = child.type ?? (typeof child.deployment === 'string' ? 'deployment' : undefined);
-  if ((t === 'deployment' || (typeof child.deployment === 'string' && t === undefined)) && leafOf(child)) {
-    const leaf = leafOf(child)!;
+  const leaf = leafOf(child);
+  if (leaf && (t === 'deployment' || (typeof child.deployment === 'string' && t === undefined))) {
     return { key: nextSegmentKey(), strategy: 'single', targets: [leaf] };
   }
   const strat = strategyOf(child);
@@ -97,7 +100,7 @@ export function segmentOfChild(child: Json): TargetSegment | null {
     const targets = targetsOf(child);
     return {
       key: nextSegmentKey(),
-      strategy: strat as SegmentStrategy,
+      strategy: strat,
       targets: targets.length > 0 ? targets : [{ deployment: '', weight: 1, role: '' }],
     };
   }

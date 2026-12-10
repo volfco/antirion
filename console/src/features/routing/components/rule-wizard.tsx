@@ -30,7 +30,7 @@ import {
 } from '../draft';
 import { durationMs, validateExtras } from '../resilience';
 import { useRouting } from '../store';
-import { describePredicate, type Json, nodeTypeLabel, type Rule, strategyOf, withRules } from '../types';
+import { describePredicate, type Json, nodeTypeLabel, type Rule, withRules } from '../types';
 import { ConditionsStep, LimitsFields, TargetsStep } from './wizard-steps';
 
 const STEPS = ['Conditions', 'Targets', 'Review'] as const;
@@ -80,7 +80,8 @@ export function validateRule(
         shadow: 1,
         pool: 1,
       };
-      if ((needs[gd.strategy] ?? 0) > picked.length) out[`${prefix}targets`] = 'Choose at least one deployment';
+      if ((needs[gd.strategy] ?? 0) > picked.length)
+        out[`${prefix}targets`] = 'Choose at least one deployment';
       if (gd.strategy === 'canary') {
         if (!gd.targets[0]?.deployment || !gd.targets[1]?.deployment)
           out[`${prefix}targets`] = 'Choose the stable deployment and the candidate';
@@ -99,7 +100,8 @@ export function validateRule(
         }
       }
       if (gd.strategy === 'shadow') {
-        if (!gd.shadow.target) out[`${prefix}shadow.target`] = 'Choose the deployment that receives the copies';
+        if (!gd.shadow.target)
+          out[`${prefix}shadow.target`] = 'Choose the deployment that receives the copies';
         else if (gd.shadow.target === gd.targets[0]?.deployment)
           out[`${prefix}shadow.target`] = 'Copy to a different deployment';
         if (!(Number(gd.shadow.percent) > 0 && Number(gd.shadow.percent) <= 100))
@@ -118,7 +120,8 @@ export function validateRule(
           out[`${prefix}pool.url`] = 'The picker’s address, e.g. http://picker.internal:9002';
         const t = gd.pool.timeout.trim();
         const ms = t ? durationMs(t) : 300;
-        if (ms === null || ms < 10 || ms > 30_000) out[`${prefix}pool.timeout`] = 'From 10ms to 30s, e.g. 300ms';
+        if (ms === null || ms < 10 || ms > 30_000)
+          out[`${prefix}pool.timeout`] = 'From 10ms to 30s, e.g. 300ms';
       }
       if (gd.strategy === 'cost_quality') {
         const c = gd.costQuality;
@@ -128,7 +131,8 @@ export function validateRule(
         if (!(c.percent.trim() !== '' && Number(c.percent) >= 0 && Number(c.percent) <= 100))
           out[`${prefix}costQuality.percent`] = 'A percent from 0 to 100';
         if (c.scorer === 'matrix_factorization') {
-          if (!c.modelFile.trim()) out[`${prefix}costQuality.modelFile`] = 'The path of the trained model file';
+          if (!c.modelFile.trim())
+            out[`${prefix}costQuality.modelFile`] = 'The path of the trained model file';
           if (!c.embeddingModel.trim())
             out[`${prefix}costQuality.embeddingModel`] = 'The embeddings Model to use';
           if (!c.strongName.trim()) out[`${prefix}costQuality.strongName`] = 'As the file names it';
@@ -139,7 +143,8 @@ export function validateRule(
         if (picked.length < 2) out[`${prefix}targets`] = 'Choose at least two deployments to learn between';
         if (!/^\S{1,128}$/.test(gd.adaptive.experiment.trim()))
           out[`${prefix}adaptive.experiment`] = 'Name the experiment, e.g. support-model-trial';
-        if (!gd.adaptive.metric.trim()) out[`${prefix}adaptive.metric`] = 'Choose the feedback metric it learns from';
+        if (!gd.adaptive.metric.trim())
+          out[`${prefix}adaptive.metric`] = 'Choose the feedback metric it learns from';
         const samples = gd.adaptive.minSamples.trim();
         if (samples && !(/^\d+$/.test(samples) && Number(samples) >= 1))
           out[`${prefix}adaptive.minSamples`] = 'A whole number of at least 1';
@@ -298,7 +303,6 @@ export function RuleWizard({
 
   const set = <K extends keyof RuleDraft>(key: K, value: RuleDraft[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
-  const patch = (partial: Partial<RuleDraft>) => setDraft((d) => ({ ...d, ...partial }));
   const preview =
     whenLocked && editing
       ? `When ${describePredicate(editing.when)} → ${nodeTypeLabel(editing.target)}`

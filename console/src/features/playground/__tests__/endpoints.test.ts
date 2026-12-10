@@ -38,7 +38,11 @@ function view(partial: Partial<ModelView> & Pick<ModelView, 'name'>): ModelView 
 
 describe('Decisions playground models', () => {
   it('offers Cloudflare Clef and local Jev decision models', () => {
-    const clef = view({ name: 'clef-flash', providers: ['cloudflare'], upstream: ['@cf/cloudflare/clef-flash'] });
+    const clef = view({
+      name: 'clef-flash',
+      providers: ['cloudflare'],
+      upstream: ['@cf/cloudflare/clef-flash'],
+    });
     const local = view({
       name: 'aiserver2decision/jev',
       providers: ['aiserver2decision'],
@@ -55,7 +59,9 @@ describe('Decisions playground models', () => {
   it('defaults to clef-flash when switching away from a chat model', () => {
     const clef = view({ name: 'clef-flash', providers: ['cloudflare'] });
     const local = view({ name: 'aiserver2decision/jev', providers: ['aiserver2decision'] });
-    expect(defaultModelForEndpoint([clef, local], 'decisions', 'aiserver2decision/jev')).toBe('aiserver2decision/jev');
+    expect(defaultModelForEndpoint([clef, local], 'decisions', 'aiserver2decision/jev')).toBe(
+      'aiserver2decision/jev',
+    );
     expect(defaultModelForEndpoint([clef, local], 'decisions', 'some-chat')).toBe('clef-flash');
   });
 
@@ -63,10 +69,7 @@ describe('Decisions playground models', () => {
     const clef = view({ name: 'clef-flash', providers: ['cloudflare'] });
     const jev = view({ name: 'aiserver2decision/jev', providers: ['aiserver2decision'] });
     const providers = new Map<string, ProviderResource>([
-      [
-        'cloudflare',
-        { name: 'cloudflare', spec: { type: 'cloudflare' }, metadata: meta },
-      ],
+      ['cloudflare', { name: 'cloudflare', spec: { type: 'cloudflare' }, metadata: meta }],
       [
         'aiserver2decision',
         { name: 'aiserver2decision', spec: { type: 'openai_compatible' }, metadata: meta },

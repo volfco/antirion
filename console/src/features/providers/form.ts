@@ -162,8 +162,7 @@ export function toProviderSpec(v: ProviderValues): ProviderSpec {
       project: v.gcpProject.trim(),
       ...(v.gcpLocation.trim() ? { location: v.gcpLocation.trim() } : {}),
     };
-  if (v.type === 'cloudflare')
-    spec.cloudflare = { account_id: v.cloudflareAccountId.trim() };
+  if (v.type === 'cloudflare') spec.cloudflare = { account_id: v.cloudflareAccountId.trim() };
   return spec;
 }
 

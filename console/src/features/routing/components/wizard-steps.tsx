@@ -282,7 +282,7 @@ export function StrategyStep({
         }))}
       />
       {composite ? (
-        <h3 className="text-caption font-medium uppercase tracking-wide text-muted">Combine strategies</h3>
+        <h3 className="text-caption font-medium tracking-wide text-muted uppercase">Combine strategies</h3>
       ) : null}
       {composite ? (
         <button
@@ -387,7 +387,7 @@ function groupSet(draft: RuleDraft, set: Set, gi: number): Set {
     if (GROUP_FIELDS.has(key as keyof RuleGroupDraft)) {
       set(
         'groups',
-        draft.groups.map((g, j) => (j === gi ? { ...g, [key]: value } : g)) as RuleDraft['groups'],
+        draft.groups.map((g, j) => (j === gi ? { ...g, [key]: value } : g)),
       );
       if (draft.groups.length === 1 && gi === 0) set(key, value);
     } else {
@@ -397,7 +397,8 @@ function groupSet(draft: RuleDraft, set: Set, gi: number): Set {
 }
 
 function onGroupStrategyChange(groups: RuleGroupDraft[], gi: number, strat: GroupStrategy): RuleGroupDraft[] {
-  const group = groups[gi]!;
+  const group = groups[gi];
+  if (!group) return groups;
   let targets = group.targets;
   if (strat === 'single' && targets.length > 1)
     targets = [targets[0] ?? { deployment: '', weight: 1, role: '' }];
@@ -477,7 +478,8 @@ function RuleGroupsStep({
                   onClick={() => {
                     const next = [...groups];
                     const [item] = next.splice(gi, 1);
-                    next.splice(gi - 1, 0, item as RuleGroupDraft);
+                    if (!item) return;
+                    next.splice(gi - 1, 0, item);
                     bump(next);
                   }}
                 />
@@ -488,7 +490,8 @@ function RuleGroupsStep({
                   onClick={() => {
                     const next = [...groups];
                     const [item] = next.splice(gi, 1);
-                    next.splice(gi + 1, 0, item as RuleGroupDraft);
+                    if (!item) return;
+                    next.splice(gi + 1, 0, item);
                     bump(next);
                   }}
                 />
@@ -558,9 +561,7 @@ export function TargetsStep({
       </div>
     );
 
-  return (
-    <RuleGroupsStep draft={draft} set={set} errors={errors} deployments={deployments} tiers={tiers} />
-  );
+  return <RuleGroupsStep draft={draft} set={set} errors={errors} deployments={deployments} tiers={tiers} />;
 }
 
 /** Fields for one strategy inside a group (or the route drawer’s single target). */

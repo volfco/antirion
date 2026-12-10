@@ -550,10 +550,12 @@ export function parseBody(endpoint: Endpoint, body: unknown): { composer: Compos
     if (typeof body.stream === 'boolean') c.stream = body.stream;
     if (!ok) return { composer: c, exact: false };
   }
-  const rest: Json = { ...body };
-  delete rest.stream;
-  delete rest.stream_options;
-  delete rest[PLAYGROUND_FILE];
+  const {
+    stream: _stream,
+    stream_options: _streamOptions,
+    [PLAYGROUND_FILE]: _playgroundFile,
+    ...rest
+  } = body;
   return { composer: c, exact: sameJson(buildBody(c), rest) };
 }
 

@@ -1,10 +1,10 @@
 'use client';
 
-import { useRef, useState, type KeyboardEvent, type ChangeEvent } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 
 import { Button, IconButton } from '@/components/ui/button';
 import { Switch } from '@/components/ui/choice';
-import { Field, NumberInput, Segmented, Textarea } from '@/components/ui/form';
+import { Field, FileButton, NumberInput, Segmented, Textarea } from '@/components/ui/form';
 import { Icon } from '@/components/ui/icon';
 import { cn } from '@/lib/cn';
 
@@ -47,12 +47,9 @@ function TurnField({
   allowAudio: boolean;
 }) {
   const id = `turn-${index}`;
-  const fileRef = useRef<HTMLInputElement>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
 
-  const pick = (e: ChangeEvent<HTMLInputElement>) => {
-    const picked = Array.from(e.target.files ?? []);
-    e.target.value = '';
+  const pick = (picked: File[]) => {
     if (picked.length === 0) return;
     void (async () => {
       let budget = remainingBytes;
@@ -92,27 +89,19 @@ function TurnField({
           options={(['user', 'assistant'] as const).map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
         />
         <div className="flex items-center gap-1">
-          <IconButton
+          <FileButton
+            accept={allowAudio ? ATTACH_ACCEPT : ATTACH_ACCEPT_NO_AUDIO}
+            multiple
+            onFiles={pick}
             icon="paperclip"
-            label={`Attach a file to message ${index + 1} (images, PDF, text${allowAudio ? ', WAV/MP3 audio' : ''}; up to ${formatBytes(MAX_ATTACHMENT_BYTES)} each)`}
-            onClick={() => fileRef.current?.click()}
-            size={14}
+            variant="ghost"
+            size="sm"
+            aria-label={`Attach a file to message ${index + 1} (images, PDF, text${allowAudio ? ', WAV/MP3 audio' : ''}; up to ${formatBytes(MAX_ATTACHMENT_BYTES)} each)`}
           />
           {onRemove ? (
             <IconButton icon="x" label={`Remove message ${index + 1}`} onClick={onRemove} size={14} />
           ) : null}
         </div>
-        {/* A native file input is the picker of last resort; the rest of this file does the same. */}
-        <input
-          ref={fileRef}
-          type="file"
-          multiple
-          accept={allowAudio ? ATTACH_ACCEPT : ATTACH_ACCEPT_NO_AUDIO}
-          className="hidden"
-          aria-hidden="true"
-          tabIndex={-1}
-          onChange={pick}
-        />
       </div>
       <Textarea
         id={id}
@@ -223,17 +212,11 @@ export function ComposerForm({
           hint="Optional clip for voice-cloning style models (sent as reference_audio in the JSON body)."
         >
           <div>
-            <input
-              type="file"
+            <FileButton
               accept="audio/*"
-              className="text-ui text-fg file:mr-3 file:rounded-control file:border-0 file:bg-raised file:px-3 file:py-1.5 file:text-ui"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) {
-                  set('speechRefFileName', '');
-                  set('speechRefFileBase64', '');
-                  return;
-                }
+              variant="secondary"
+              size="sm"
+              onFile={(file) => {
                 const reader = new FileReader();
                 reader.onload = () => {
                   const raw = typeof reader.result === 'string' ? reader.result : '';
@@ -242,7 +225,9 @@ export function ComposerForm({
                 };
                 reader.readAsDataURL(file);
               }}
-            />
+            >
+              Choose a file
+            </FileButton>
             {value.speechRefFileName ? (
               <p className="mt-1.5 text-caption text-muted">
                 Selected <span className="mono text-fg">{value.speechRefFileName}</span>
@@ -261,17 +246,11 @@ export function ComposerForm({
         error={errors.audioFileBase64}
       >
         <div>
-          <input
-            type="file"
+          <FileButton
             accept="audio/*,video/*"
-            className="text-ui text-fg file:mr-3 file:rounded-control file:border-0 file:bg-raised file:px-3 file:py-1.5 file:text-ui"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (!file) {
-                set('audioFileName', '');
-                set('audioFileBase64', '');
-                return;
-              }
+            variant="secondary"
+            size="sm"
+            onFile={(file) => {
               const reader = new FileReader();
               reader.onload = () => {
                 const raw = typeof reader.result === 'string' ? reader.result : '';
@@ -280,7 +259,9 @@ export function ComposerForm({
               };
               reader.readAsDataURL(file);
             }}
-          />
+          >
+            Choose a file
+          </FileButton>
           {value.audioFileName ? (
             <p className="mt-1.5 text-caption text-muted">
               Selected <span className="mono text-fg">{value.audioFileName}</span>

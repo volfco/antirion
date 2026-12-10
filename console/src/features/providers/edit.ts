@@ -183,8 +183,7 @@ function settingsSpec(type: string, before: ProviderSpec, d: SettingsDraft): Rec
   if (TYPE_BLOCKS.gcp(type))
     block('gcp', { ...before.gcp, project: trimmed(d.gcpProject), location: trimmed(d.gcpLocation) });
   if (TYPE_BLOCKS.gemini(type)) block('gemini', { api_version: d.geminiApiVersion });
-  if (TYPE_BLOCKS.cloudflare(type))
-    block('cloudflare', { account_id: trimmed(d.cloudflareAccountId) });
+  if (TYPE_BLOCKS.cloudflare(type)) block('cloudflare', { account_id: trimmed(d.cloudflareAccountId) });
   return out;
 }
 

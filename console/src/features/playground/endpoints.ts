@@ -67,9 +67,7 @@ export function defaultModelForEndpoint(views: ModelView[], endpoint: Endpoint, 
   const names = new Set(list.map((v) => v.name));
   if (current && names.has(current)) return current;
   const pick =
-    list.find((v) => v.enabled && v.name === 'clef-flash') ??
-    list.find((v) => v.enabled) ??
-    list[0];
+    list.find((v) => v.enabled && v.name === 'clef-flash') ?? list.find((v) => v.enabled) ?? list[0];
   return pick?.name ?? current;
 }
 

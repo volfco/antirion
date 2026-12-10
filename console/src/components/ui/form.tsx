@@ -345,12 +345,16 @@ export function ChipToggle({ pressed, onChange, children, tone, count }: ChipTog
 export interface FileButtonProps extends Omit<ButtonProps, 'onClick' | 'onChange' | 'type'> {
   /** File types the picker offers, as in `accept` (`image/png,image/jpeg`). */
   accept?: string;
+  /** Offer multiple files at once, as in `multiple`; they arrive through `onFiles`. */
+  multiple?: boolean;
   /** Called with the chosen file; choosing the same file again calls it again. */
-  onFile: (file: File) => void;
+  onFile?: (file: File) => void;
+  /** Called with every chosen file when `multiple` is set. */
+  onFiles?: (files: File[]) => void;
 }
 
 /** A button that opens the system's file picker; the browser's own file field never shows. */
-export function FileButton({ accept, onFile, children, ...rest }: FileButtonProps) {
+export function FileButton({ accept, multiple, onFile, onFiles, children, ...rest }: FileButtonProps) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -361,13 +365,16 @@ export function FileButton({ accept, onFile, children, ...rest }: FileButtonProp
         ref={input}
         type="file"
         accept={accept}
+        multiple={multiple}
         tabIndex={-1}
         aria-hidden="true"
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
+          const picked = Array.from(e.target.files ?? []);
           e.target.value = '';
-          if (file) onFile(file);
+          if (picked.length === 0) return;
+          if (onFiles) onFiles(picked);
+          else if (picked[0]) onFile?.(picked[0]);
         }}
       />
     </>

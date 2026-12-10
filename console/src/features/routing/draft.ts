@@ -13,22 +13,18 @@ import {
 } from './resilience';
 import {
   blankGroup,
-  type GroupStrategy,
   type RuleGroupDraft,
   groupFromNode,
   groupsFromTarget,
   isMultiGroupTarget,
 } from './groups';
 import {
-  canaryOf,
   type Condition,
   conditionKind,
   describePredicate,
   FIELDS,
   isRecord,
   type Json,
-  leafOf,
-  mirrorOf,
   type Operator,
   plainTargets,
   resilienceOf,
@@ -39,7 +35,6 @@ import {
   type Strategy,
   strategyOf,
   type Target,
-  targetsOf,
   TRIGGERS,
   triggerOn,
 } from './types';
@@ -231,57 +226,6 @@ function limitsOf(node: Json): RuleDraft['limits'] {
   };
 }
 
-function stickyOf(node: Json): RuleDraft['sticky'] {
-  if (!isRecord(node) || typeof node.sticky_by !== 'string') return { kind: '', name: '' };
-  const [kind = '', ...rest] = node.sticky_by.split(':');
-  return { kind: kind as StickyKind, name: rest.join(':') };
-}
-
-function adaptiveOf(node: Record<string, Json>): RuleDraft['adaptive'] {
-  const stop = isRecord(node.stop_after) ? node.stop_after : null;
-  return {
-    experiment: typeof node.experiment === 'string' ? node.experiment : '',
-    metric: typeof node.metric === 'string' ? node.metric : '',
-    minSamples: typeof node.min_samples_per_arm === 'number' ? String(node.min_samples_per_arm) : '10',
-    stop: stop !== null,
-    delta: stop && typeof stop.delta === 'number' ? sharePercent(stop.delta).replace('%', '') : '5',
-  };
-}
-
-function poolOf(node: Record<string, Json>): RuleDraft['pool'] {
-  const svc = isRecord(node.picker_service) ? node.picker_service : {};
-  return {
-    picker: node.picker === 'external' ? 'external' : 'builtin',
-    url: typeof svc.url === 'string' ? svc.url : '',
-    timeout: typeof svc.timeout === 'string' ? svc.timeout : '',
-    onError: node.picker_on_error === 'builtin' ? 'builtin' : 'reject',
-    lora: isRecord(node.scheduler) && node.scheduler.lora === true,
-  };
-}
-
-function costQualityOf(
-  node: Record<string, Json>,
-  blank: RuleDraft['costQuality'],
-): RuleDraft['costQuality'] {
-  const scorer = isRecord(node.scorer) ? node.scorer : {};
-  const mf = scorer.kind === 'matrix_factorization';
-  const pair = isRecord(scorer.models) ? scorer.models : {};
-  const fraction = typeof node.strong_fraction === 'number';
-  const ratio = fraction ? node.strong_fraction : node.threshold;
-  return {
-    strong: leafOf(node.strong)?.deployment ?? '',
-    weak: leafOf(node.weak)?.deployment ?? '',
-    by: fraction ? 'fraction' : 'threshold',
-    percent: typeof ratio === 'number' ? sharePercent(ratio).replace('%', '') : blank.percent,
-    scorer: mf || !isRecord(node.scorer) ? 'matrix_factorization' : 'kept',
-    modelFile: mf && typeof scorer.model_file === 'string' ? scorer.model_file : '',
-    embeddingModel: mf && typeof scorer.embedding_model === 'string' ? scorer.embedding_model : '',
-    strongName: typeof pair.strong === 'string' ? pair.strong : '',
-    weakName: typeof pair.weak === 'string' ? pair.weak : '',
-    onError: node.on_error === 'weak' || node.on_error === 'reject' ? node.on_error : 'strong',
-  };
-}
-
 /** A node's request parameters as the wizard edits them. */
 function paramsOf(node: Json): RuleDraft['params'] {
   const p = isRecord(node) && isRecord(node.params) ? node.params : {};
@@ -347,7 +291,7 @@ export function mergeGroupToDraft(draft: RuleDraft, group: RuleGroupDraft): Rule
 }
 
 function groupFieldsFromDraft(draft: RuleDraft, seed: RuleGroupDraft): RuleGroupDraft {
-  const strategy = (draft.strategy === 'composite' ? seed.strategy : draft.strategy) as GroupStrategy;
+  const strategy = draft.strategy === 'composite' ? seed.strategy : draft.strategy;
   return {
     ...seed,
     strategy,
@@ -367,8 +311,8 @@ function groupFieldsFromDraft(draft: RuleDraft, seed: RuleGroupDraft): RuleGroup
 
 export function ensureGroups(draft: RuleDraft): RuleGroupDraft[] {
   if (draft.groups.length > 1) return draft.groups;
-  if (draft.groups.length === 1) return [groupFieldsFromDraft(draft, draft.groups[0]!)];
-  return [groupFieldsFromDraft(draft, blankGroup())];
+  const [first] = draft.groups;
+  return [groupFieldsFromDraft(draft, first ?? blankGroup())];
 }
 
 export function draftFrom(rule: Rule | null): RuleDraft {
@@ -379,7 +323,7 @@ export function draftFrom(rule: Rule | null): RuleDraft {
   const parsed = groupsFromTarget(node);
   const solo = groupFromNode(node);
   const groups = parsed ?? (solo ? [solo] : [blankGroup()]);
-  const primary = mergeGroupToDraft(blank, groups[0]!);
+  const primary = mergeGroupToDraft(blank, groups[0] ?? blankGroup());
   return {
     ...blank,
     name: rule.name,
@@ -778,7 +722,8 @@ export function toTarget(draft: RuleDraft): Json {
     return o;
   }
   const groups = ensureGroups(draft);
-  const working = groups.length === 1 ? mergeGroupToDraft(draft, groups[0]!) : draft;
+  const [onlyGroup] = groups;
+  const working = groups.length === 1 && onlyGroup ? mergeGroupToDraft(draft, onlyGroup) : draft;
   const extra = kept({ ...draft, groups });
   const strat = effectiveStrategy({ ...draft, groups });
   const policies = strat === 'block' ? undefined : policiesOf(draft);
@@ -848,9 +793,7 @@ function draftSentence(d: RuleDraft): string {
       }${stickyBy(d) ? `, sticky by ${stickyLabel(stickyBy(d) ?? '')}` : ''}${extrasText(d)}.`;
     case 'composite':
       return `${when}, try ${ensureGroups(d)
-        .map((g) =>
-          describeDraft(mergeGroupToDraft({ ...d, groups: [g] }, g)).replace(/^When [^,]+, /, ''),
-        )
+        .map((g) => describeDraft(mergeGroupToDraft({ ...d, groups: [g] }, g)).replace(/^When [^,]+, /, ''))
         .join(', then ')}${extrasText(d)}.`;
     case 'fallback':
       return `${when}, try ${list(', then ')}${extrasText(d)}.`;
