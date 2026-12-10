@@ -236,7 +236,7 @@ async fn send(
         o.remove("stream");
         o.remove("stream_options");
     }
-    let (payload, content_type) = encode_body(path, body)?;
+    let (payload, content_type) = encode_body(path, body, call.rt.now())?;
     let mut req = http::Request::builder()
         .method(Method::POST)
         .uri(path)
@@ -443,9 +443,9 @@ pub(crate) async fn replay(call: &Call, id: &str) -> Result<Response, AdminError
     send(call, &project, path, body, None, Some(id), false).await
 }
 
-fn encode_body(path: &str, body: Value) -> Result<(Bytes, HeaderValue), AdminError> {
+fn encode_body(path: &str, body: Value, now: UtcMicros) -> Result<(Bytes, HeaderValue), AdminError> {
     if path == "/v1/audio/transcriptions" {
-        return multipart_transcriptions(body);
+        return multipart_transcriptions(body, now);
     }
     Ok((
         Bytes::from(serde_json::to_vec(&body).unwrap_or_default()),
@@ -453,7 +453,7 @@ fn encode_body(path: &str, body: Value) -> Result<(Bytes, HeaderValue), AdminErr
     ))
 }
 
-fn multipart_transcriptions(body: Value) -> Result<(Bytes, HeaderValue), AdminError> {
+fn multipart_transcriptions(body: Value, now: UtcMicros) -> Result<(Bytes, HeaderValue), AdminError> {
     let Some(obj) = body.as_object() else {
         return Err(AdminError::invalid_parameter("body must be an object"));
     };
@@ -475,7 +475,7 @@ fn multipart_transcriptions(body: Value) -> Result<(Bytes, HeaderValue), AdminEr
         .get("filename")
         .and_then(Value::as_str)
         .unwrap_or("audio.wav");
-    let boundary = format!("----AntirionPlayground{}", call_request_id_fragment());
+    let boundary = format!("----AntirionPlayground{}", call_request_id_fragment(now));
     let mut out = Vec::new();
     for (key, value) in obj {
         if key == PLAYGROUND_FILE {
@@ -491,12 +491,9 @@ fn multipart_transcriptions(body: Value) -> Result<(Bytes, HeaderValue), AdminEr
     Ok((Bytes::from(out), ct))
 }
 
-fn call_request_id_fragment() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos().to_string())
-        .unwrap_or_else(|_| "0".into())
+/// Uniqueness fragment for a request's multipart boundary, from the gateway clock.
+fn call_request_id_fragment(now: UtcMicros) -> String {
+    now.0.to_string()
 }
 
 fn value_to_field(v: &Value) -> Result<String, AdminError> {
@@ -559,7 +556,7 @@ mod tests {
             "model": "whisper",
             PLAYGROUND_FILE: {"field": "file", "filename": "a.wav", "data": "YQ=="}
         });
-        let (bytes, ct) = multipart_transcriptions(body).unwrap();
+        let (bytes, ct) = multipart_transcriptions(body, UtcMicros(0)).unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(text.contains("name=\"model\""));
         assert!(text.contains("name=\"file\""));
