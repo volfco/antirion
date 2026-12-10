@@ -6,10 +6,7 @@ use std::borrow::Cow;
 /// Operation classes routed to `/run/{model}` on the account AI base (not `/v1/...`).
 #[must_use]
 pub fn workers_ai_run_class(class: &str) -> bool {
-    matches!(
-        class,
-        "decide" | "systemone" | "rerank" | "speech" | "transcribe"
-    )
+    matches!(class, "decide" | "systemone" | "rerank" | "speech" | "transcribe")
 }
 
 /// The inner payload of a Workers AI REST response (`{ success, result }`), when present.

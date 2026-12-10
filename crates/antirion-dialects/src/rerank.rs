@@ -229,9 +229,7 @@ pub fn decode_answer(api: RerankApi, v: &Value, documents: usize) -> Option<Rank
                 .get("response")
                 .and_then(Value::as_array)
                 .or_else(|| inner.get("results").and_then(Value::as_array))
-                .or_else(|| {
-                    inner.as_array().filter(|a| a.iter().all(|x| x.is_object()))
-                })?;
+                .or_else(|| inner.as_array().filter(|a| a.iter().all(|x| x.is_object())))?;
             return decode_scored_list(list, "score", documents).map(|results| Ranked {
                 results,
                 tokens: None,
@@ -321,7 +319,10 @@ mod tests {
         assert_eq!(encode(RerankApi::TopK, &r, "m", "")["top_k"], 2);
         let w = encode(RerankApi::WorkersAi, &r, "m", "us-east-1");
         assert_eq!(w["query"], "q");
-        assert_eq!(w["contexts"], json!([{"text": "a"}, {"text": "b"}, {"text": "{\"title\":\"c\"}"}]));
+        assert_eq!(
+            w["contexts"],
+            json!([{"text": "a"}, {"text": "b"}, {"text": "{\"title\":\"c\"}"}])
+        );
         assert_eq!(w["top_k"], 2);
         assert!(w.get("model").is_none());
         let b = encode(RerankApi::Bedrock, &r, "amazon.rerank-v1:0", "us-west-2");

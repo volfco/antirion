@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::anthropic::{Platform, filter, merge_betas};
 use crate::body_edit::BodyEdit;
+use crate::cloudflare::workers_ai_run_class;
 use crate::creds::{CredError, Credentials, TokenSource};
 use crate::params::Applied;
-use crate::cloudflare::workers_ai_run_class;
 use crate::url::{fill, join, segment, workers_ai_model_path};
 use crate::{BuildError, DeploymentRt, Preset, ProviderType, UpstreamAuth, sigv4};
 

@@ -12,9 +12,9 @@
 )]
 
 mod anthropic;
-pub mod cloudflare;
 mod body_edit;
 mod caps;
+pub mod cloudflare;
 mod compile;
 mod compile_auth;
 pub mod creds;

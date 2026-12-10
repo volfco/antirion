@@ -251,13 +251,7 @@ fn provider(
     let mut operations = operations(spec, &at, errors);
     if matches!(kind, ProviderType::Preset(Preset::Cloudflare)) {
         // Always override: saved specs must not keep OpenAI-style paths like `/v1/decisions`.
-        for op in [
-            "decide",
-            "systemone",
-            "rerank",
-            "speech",
-            "transcribe",
-        ] {
+        for op in ["decide", "systemone", "rerank", "speech", "transcribe"] {
             operations.insert(op.into(), "/run/{model}".into());
         }
     }
@@ -598,7 +592,10 @@ mod tests {
             cf.providers["p"].base_url.as_deref(),
             Some("https://api.cloudflare.com/client/v4/accounts/acct/ai")
         );
-        assert!(cf.providers["p"].listing().is_none(), "Workers AI has no GET /models");
+        assert!(
+            cf.providers["p"].listing().is_none(),
+            "Workers AI has no GET /models"
+        );
         assert_eq!(
             cf.providers["p"].operations.get("decide").map(String::as_str),
             Some("/run/{model}")

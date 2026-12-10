@@ -681,16 +681,15 @@ pub(crate) fn upstream_or_new_id(headers: &HeaderMap) -> String {
 
 /// Workers AI wraps transcripts as `{ success, result: { text, … } }`; map that to OpenAI `{ text }`.
 fn cloudflare_workers_transcript(a: &Attempt<'_>, v: &mut Value) -> bool {
-    if !matches!(a.deployment.provider.kind, ProviderType::Preset(Preset::Cloudflare)) {
+    if !matches!(
+        a.deployment.provider.kind,
+        ProviderType::Preset(Preset::Cloudflare)
+    ) {
         return false;
     }
     if !matches!(
         a.plan.endpoint.upstream_path,
-        Some(
-            "/audio/transcriptions"
-                | "/audio/transcriptions/details"
-                | "/audio/translations"
-        )
+        Some("/audio/transcriptions" | "/audio/transcriptions/details" | "/audio/translations")
     ) {
         return false;
     }

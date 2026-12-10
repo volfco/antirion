@@ -5,7 +5,6 @@
 //! send asked for as `text/event-stream` is relayed as it arrives, after one `playground` event
 //! that carries what the buffered answer would (status, decision headers, log id, key).
 
-use base64::Engine;
 use antirion_core::UtcMicros;
 use antirion_core::audit::Outcome;
 use antirion_identity::{Credential, Plane};
@@ -15,6 +14,7 @@ use antirion_runtime::state::KeyCredential;
 use antirion_runtime::{CommitError, Mutation};
 use axum::body::Body;
 use axum::response::Response;
+use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE};
@@ -227,7 +227,9 @@ async fn send(
         )
     })?;
     let (key, secret) = key_for(call, project, &s).await?;
-    if stream == Some(true) && let Some(o) = body.as_object_mut() {
+    if stream == Some(true)
+        && let Some(o) = body.as_object_mut()
+    {
         o.insert("stream".into(), Value::Bool(true));
     }
     if matches!(path, "/v1/decisions" | "/v1/systemone" | "/v1/rerank")
@@ -457,9 +459,12 @@ fn multipart_transcriptions(body: Value, now: UtcMicros) -> Result<(Bytes, Heade
     let Some(obj) = body.as_object() else {
         return Err(AdminError::invalid_parameter("body must be an object"));
     };
-    let file = obj.get(PLAYGROUND_FILE).and_then(Value::as_object).ok_or_else(|| {
-        AdminError::invalid_parameter(format!("body must include {PLAYGROUND_FILE} for transcriptions"))
-    })?;
+    let file = obj
+        .get(PLAYGROUND_FILE)
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            AdminError::invalid_parameter(format!("body must include {PLAYGROUND_FILE} for transcriptions"))
+        })?;
     let data = file
         .get("data")
         .and_then(Value::as_str)
@@ -467,10 +472,7 @@ fn multipart_transcriptions(body: Value, now: UtcMicros) -> Result<(Bytes, Heade
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.trim())
         .map_err(|_| AdminError::invalid_parameter("transcriptions file data is not valid base64"))?;
-    let field = file
-        .get("field")
-        .and_then(Value::as_str)
-        .unwrap_or("file");
+    let field = file.get("field").and_then(Value::as_str).unwrap_or("file");
     let filename = file
         .get("filename")
         .and_then(Value::as_str)
@@ -502,17 +504,12 @@ fn value_to_field(v: &Value) -> Result<String, AdminError> {
         Value::Number(n) => Ok(n.to_string()),
         Value::Bool(b) => Ok(b.to_string()),
         Value::Null => Ok(String::new()),
-        _ => serde_json::to_string(v).map_err(|_| AdminError::invalid_parameter("field value is not JSON text")),
+        _ => serde_json::to_string(v)
+            .map_err(|_| AdminError::invalid_parameter("field value is not JSON text")),
     }
 }
 
-fn push_field(
-    out: &mut Vec<u8>,
-    boundary: &str,
-    name: &str,
-    value: &str,
-    file: Option<(&str, &[u8])>,
-) {
+fn push_field(out: &mut Vec<u8>, boundary: &str, name: &str, value: &str, file: Option<(&str, &[u8])>) {
     out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     if let Some((filename, data)) = file {
         out.extend_from_slice(
