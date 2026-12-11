@@ -1,5 +1,6 @@
-//! `pricing.report_in_body` on streams: the events that carry usage are held until the stream is
-//! settled, then sent with `usage.cost` and `usage.cost_details` added to that usage.
+//! Chat dialects' streams (and, with `pricing.report_in_body`, the other covered dialects): the
+//! events that carry usage are held until the stream is settled, then sent with `usage.cost` and
+//! `usage.cost_details` added to that usage.
 
 use antirion_limits::cost::CostComponents;
 use antirion_limits::money::Nusd;

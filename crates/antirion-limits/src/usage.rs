@@ -295,6 +295,33 @@ fn count(v: &Value, path: &[&str]) -> Result<u64, UsageError> {
     }
 }
 
+/// The count at the first of `paths` that is present (vendors report the same cache-hit count
+/// under different names); 0 when none is. The first path is the documented one and stays
+/// strict (a malformed count there errors, as it always has); a malformed alias is skipped.
+fn first_count(v: &Value, paths: &[&[&str]]) -> Result<u64, UsageError> {
+    for (index, path) in paths.iter().enumerate() {
+        let mut cur = v;
+        let mut present = true;
+        for p in *path {
+            match cur.get(p) {
+                Some(next) => cur = next,
+                None => {
+                    present = false;
+                    break;
+                }
+            }
+        }
+        if present && !cur.is_null() {
+            match count(v, path) {
+                Ok(n) => return Ok(n),
+                Err(e) if index == 0 => return Err(e),
+                Err(_) => continue,
+            }
+        }
+    }
+    Ok(0)
+}
+
 fn gemini_modalities(v: &Value, field: &str) -> Result<BTreeMap<String, u64>, UsageError> {
     let mut out = BTreeMap::new();
     for entry in v.get(field).and_then(Value::as_array).into_iter().flatten() {
@@ -316,7 +343,15 @@ pub fn normalize(conv: Convention, v: &Value) -> Result<(Usage, Units), UsageErr
     let u = match conv {
         Convention::OpenAiChat => Usage {
             input: count(v, &["prompt_tokens"])?,
-            input_cache_read: count(v, &["prompt_tokens_details", "cached_tokens"])?,
+            input_cache_read: first_count(
+                v,
+                &[
+                    &["prompt_tokens_details", "cached_tokens"],
+                    &["prompt_cache_hit_tokens"],
+                    &["cached_tokens"],
+                    &["cache_read_input_tokens"],
+                ],
+            )?,
             input_cache_write: count(v, &["prompt_tokens_details", "cache_write_tokens"])?,
             input_audio: count(v, &["prompt_tokens_details", "audio_tokens"])?,
             input_image: count(v, &["prompt_tokens_details", "image_tokens"])?,
@@ -327,7 +362,14 @@ pub fn normalize(conv: Convention, v: &Value) -> Result<(Usage, Units), UsageErr
         },
         Convention::OpenAiResponses => Usage {
             input: count(v, &["input_tokens"])?,
-            input_cache_read: count(v, &["input_tokens_details", "cached_tokens"])?,
+            input_cache_read: first_count(
+                v,
+                &[
+                    &["input_tokens_details", "cached_tokens"],
+                    &["cached_tokens"],
+                    &["cache_read_input_tokens"],
+                ],
+            )?,
             input_cache_write: count(v, &["input_tokens_details", "cache_write_tokens"])?,
             input_audio: count(v, &["input_tokens_details", "audio_tokens"])?,
             input_image: count(v, &["input_tokens_details", "image_tokens"])?,
@@ -434,6 +476,41 @@ mod tests {
         assert_eq!(c.get(Class::InputCacheRead), 300);
         assert_eq!(c.get(Class::OutputText), 300);
         assert_eq!(c.get(Class::OutputReasoning), 200);
+    }
+
+    #[test]
+    fn deepseek_cache_hits_are_a_subset_of_the_prompt() {
+        let (u, _) = normalize(
+            Convention::OpenAiChat,
+            &json!({"prompt_tokens": 120, "prompt_cache_hit_tokens": 80,
+                    "prompt_cache_miss_tokens": 40, "completion_tokens": 5}),
+        )
+        .unwrap();
+        assert_eq!((u.input, u.input_cache_read), (120, 80));
+        assert_eq!(u.classes().get(Class::InputText), 40);
+        assert_eq!(u.classes().get(Class::InputCacheRead), 80);
+        // A null documented field falls through to the alias; a malformed alias is skipped,
+        // but a malformed documented field still errors.
+        let (u, _) = normalize(
+            Convention::OpenAiChat,
+            &json!({"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": null},
+                    "prompt_cache_hit_tokens": 7}),
+        )
+        .unwrap();
+        assert_eq!(u.input_cache_read, 7);
+        let (u, _) = normalize(
+            Convention::OpenAiChat,
+            &json!({"prompt_tokens": 10, "prompt_cache_hit_tokens": "x", "cached_tokens": 3}),
+        )
+        .unwrap();
+        assert_eq!(u.input_cache_read, 3);
+        assert!(
+            normalize(
+                Convention::OpenAiChat,
+                &json!({"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": "x"}})
+            )
+            .is_err()
+        );
     }
 
     #[test]

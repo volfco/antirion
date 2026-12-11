@@ -1289,9 +1289,12 @@ sequences against `MemoryCounters`.
   reported in `x-antirion-max-output-clamped`.
 - **Headers**: Anthropic routes get `anthropic-ratelimit-*` (`headers::anthropic`, token limits by
   the side their weights count); complete responses get `x-antirion-cost-details`, streams get it as
-  a second trailer; with `pricing.report_in_body` the usage of complete answers gets `cost` and
-  `cost_details` (`account/inbody.rs`), and in streams the events that carry usage are held until
-  settlement (`relay/costed.rs`).
+  a second trailer; chat answers (Chat Completions, Messages, Responses) always get `cost` and
+  `cost_details` in their usage, and with `pricing.report_in_body` the other covered endpoints
+  (Completions, Embeddings) do too (`account/inbody.rs`), and in streams the events that carry
+  usage are held until settlement (`relay/costed.rs`). Cached-token counts ride in each dialect's
+  native usage field whenever the provider reports them, including DeepSeek-style
+  `prompt_cache_hit_tokens`, which both usage normalizers read as cache-read tokens.
 - **Units** (`account/units.rs`): image generations are reserved at `n × per_image` and charged the
   images their JSON answer carries (a streamed one: `n`); transcriptions by the answer's `duration`
   or a WAV input's header; speech by the characters of `input`; web searches from Anthropic usage.

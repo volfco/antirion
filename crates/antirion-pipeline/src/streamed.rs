@@ -1,6 +1,7 @@
 //! A streaming request's upstream response: relayed through the holding phase and the relay task,
 //! or synthesized from a complete reply.
 
+use antirion_dialects::Dialect;
 use antirion_dialects::xlate::stream::{StreamCx, Translator};
 use antirion_egress::{InboundBody, InboundResponse};
 use antirion_error::Message;
@@ -22,6 +23,30 @@ use crate::relay::{
     self, ClientDialect, Committed, Framing, Held, OutGuard, Pump, Setup, Shaper, StreamDialect, StreamFacts,
 };
 use crate::reqlog::StreamFact;
+
+/// Whether a stream's usage events are held for the cost: always for chat-dialect endpoints,
+/// otherwise only when `pricing.report_in_body` is on. A legacy Completions request served as
+/// Chat (`swapped`) keeps the setting's rule, matching the non-streaming path, which gates on
+/// the original endpoint. Bedrock-invoke-as-Messages frames cannot carry it.
+fn stream_reports_cost(
+    setting: bool,
+    swapped: bool,
+    dialect: Dialect,
+    client: ClientDialect,
+    cell: Cell,
+) -> bool {
+    (setting
+        || (!swapped
+            && matches!(
+                dialect,
+                Dialect::OpenAiChat | Dialect::OpenAiResponses | Dialect::AnthropicMessages
+            )))
+        && matches!(
+            client,
+            ClientDialect::Chat | ClientDialect::Anthropic | ClientDialect::Responses
+        )
+        && cell != Cell::InvokeAsMessages
+}
 
 fn setup(a: &Attempt<'_>, dialect: StreamDialect, client: ClientDialect) -> Setup {
     let plan = a.plan;
@@ -85,12 +110,15 @@ fn setup(a: &Attempt<'_>, dialect: StreamDialect, client: ClientDialect) -> Setu
         post_commit: a.plan.post_commit.clone(),
         json_array: plan.json_array && client == ClientDialect::Gemini,
         reframe: false,
-        report_cost: a.cx.snap.limits.pricing.report_in_body
-            && matches!(
-                client,
-                ClientDialect::Chat | ClientDialect::Anthropic | ClientDialect::Responses
-            )
-            && a.cell != Cell::InvokeAsMessages,
+        // Chat streams always carry their cost to the usage event; other dialects only when
+        // the setting asks for it (see `stream_reports_cost`).
+        report_cost: stream_reports_cost(
+            a.cx.snap.limits.pricing.report_in_body,
+            a.cx.completions_as_chat,
+            a.plan.endpoint.dialect,
+            client,
+            a.cell,
+        ),
         chunks: plan
             .hooks
             .as_deref()
@@ -449,4 +477,63 @@ fn committed(
     }
     response_head(a, &mut resp, status, upstream);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use antirion_dialects::Dialect;
+
+    use super::stream_reports_cost;
+    use crate::cell::Cell;
+    use crate::relay::ClientDialect;
+
+    #[test]
+    fn chat_streams_always_report_and_swapped_completions_follow_the_setting() {
+        let chat = |setting: bool, swapped: bool| {
+            stream_reports_cost(
+                setting,
+                swapped,
+                Dialect::OpenAiChat,
+                ClientDialect::Chat,
+                Cell::Identity,
+            )
+        };
+        assert!(chat(false, false), "a chat stream reports without the setting");
+        assert!(chat(true, false));
+        assert!(
+            !chat(false, true),
+            "completions served as chat follow the setting"
+        );
+        assert!(chat(true, true));
+        assert!(
+            stream_reports_cost(
+                false,
+                false,
+                Dialect::OpenAiCompletions,
+                ClientDialect::Chat,
+                Cell::Identity
+            ) == false,
+            "legacy completions are not a chat dialect"
+        );
+        assert!(
+            !stream_reports_cost(
+                true,
+                false,
+                Dialect::AnthropicMessages,
+                ClientDialect::Anthropic,
+                Cell::InvokeAsMessages
+            ),
+            "Bedrock invoke framing cannot carry the cost"
+        );
+        assert!(
+            !stream_reports_cost(
+                false,
+                false,
+                Dialect::OpenAiChat,
+                ClientDialect::Gemini,
+                Cell::Identity
+            ),
+            "a Gemini client stream has no SSE usage event to carry it"
+        );
+    }
 }

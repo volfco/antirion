@@ -124,8 +124,9 @@ function PricingCard() {
                   onChange={(v) => set('inBody', v)}
                 />
                 <Hint>
-                  Complete answers get the cost next to their token counts. The cost header is sent either
-                  way.
+                  Chat answers always carry their cost next to their token counts (and their cached-token
+                  count, when the provider reports one). This switch adds the cost to legacy completions and
+                  embeddings too. The cost header is sent either way.
                 </Hint>
               </div>
               <div className="flex flex-col gap-1">

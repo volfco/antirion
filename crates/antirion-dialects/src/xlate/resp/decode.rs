@@ -72,12 +72,26 @@ fn num(v: Option<&Value>, path: &[&str]) -> Option<u64> {
     cur.as_u64()
 }
 
+/// The first count found at any of `paths`; vendors report the same cache-hit count under
+/// different names (DeepSeek's `prompt_cache_hit_tokens`, a bare `cached_tokens`).
+fn cached(u: &Value, paths: &[&[&str]]) -> u64 {
+    paths.iter().find_map(|p| num(Some(u), p)).unwrap_or(0)
+}
+
 /// Usage of a Chat body (also used by stream decoders).
 pub(crate) fn chat_usage(u: &Value) -> Usage {
     Usage {
         input: num(Some(u), &["prompt_tokens"]).unwrap_or(0),
         output: num(Some(u), &["completion_tokens"]).unwrap_or(0),
-        cache_read: num(Some(u), &["prompt_tokens_details", "cached_tokens"]).unwrap_or(0),
+        cache_read: cached(
+            u,
+            &[
+                &["prompt_tokens_details", "cached_tokens"],
+                &["prompt_cache_hit_tokens"],
+                &["cached_tokens"],
+                &["cache_read_input_tokens"],
+            ],
+        ),
         cache_write: num(Some(u), &["prompt_tokens_details", "cache_write_tokens"]),
         reasoning: num(Some(u), &["completion_tokens_details", "reasoning_tokens"]),
     }
@@ -88,7 +102,14 @@ pub(crate) fn responses_usage(u: &Value) -> Usage {
     Usage {
         input: num(Some(u), &["input_tokens"]).unwrap_or(0),
         output: num(Some(u), &["output_tokens"]).unwrap_or(0),
-        cache_read: num(Some(u), &["input_tokens_details", "cached_tokens"]).unwrap_or(0),
+        cache_read: cached(
+            u,
+            &[
+                &["input_tokens_details", "cached_tokens"],
+                &["cached_tokens"],
+                &["cache_read_input_tokens"],
+            ],
+        ),
         cache_write: num(Some(u), &["input_tokens_details", "cache_write_tokens"]),
         reasoning: num(Some(u), &["output_tokens_details", "reasoning_tokens"]),
     }
@@ -317,4 +338,28 @@ fn responses(body: &Value, cx: &Cx<'_>, w: &mut Warnings) -> Result<Response, Ba
         }],
         usage: body.get("usage").filter(|u| u.is_object()).map(responses_usage),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{chat_usage, responses_usage};
+
+    #[test]
+    fn cache_hits_are_read_under_their_vendor_names() {
+        // DeepSeek reports hits beside the totals, with no prompt_tokens_details.
+        let deepseek = json!({"prompt_tokens": 120, "completion_tokens": 5,
+                              "prompt_cache_hit_tokens": 80, "prompt_cache_miss_tokens": 40});
+        assert_eq!(chat_usage(&deepseek).cache_read, 80);
+        // The documented nested shape wins over the aliases.
+        let both = json!({"prompt_tokens": 120, "prompt_tokens_details": {"cached_tokens": 30},
+                          "prompt_cache_hit_tokens": 80});
+        assert_eq!(chat_usage(&both).cache_read, 30);
+        let bare = json!({"prompt_tokens": 10, "cached_tokens": 4});
+        assert_eq!(chat_usage(&bare).cache_read, 4);
+        assert_eq!(chat_usage(&json!({"prompt_tokens": 10})).cache_read, 0);
+        let resp = json!({"input_tokens": 10, "cache_read_input_tokens": 6});
+        assert_eq!(responses_usage(&resp).cache_read, 6);
+    }
 }

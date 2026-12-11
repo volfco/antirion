@@ -15,6 +15,12 @@ All notable changes to Antirion are documented here. The format follows
   prices set by hand are never overwritten. The console's Prices settings gain an import toggle
   and schedule field, and models priced this way are marked "provider price" / `price_source:
   upstream`.
+- **Cost and cached tokens on chat answers.** Chat Completions, Messages and Responses answers
+  now always include the call's cost (`usage.cost` and `usage.cost_details`) when the call is
+  priced, alongside the provider-reported cached-token count in each dialect's native usage
+  field — instead of only when `pricing.report_in_body` is on (that setting now governs legacy
+  completions and embeddings). Cache hits reported as `prompt_cache_hit_tokens` (DeepSeek) are
+  recognized and no longer billed as plain input tokens.
 - **Playground attachments.** Files (images, PDF/text documents, WAV/MP3 audio) can be attached
   to a chat turn in the console playground on the Chat Completions, Messages and Responses
   endpoints, sent inline with configurable size limits.

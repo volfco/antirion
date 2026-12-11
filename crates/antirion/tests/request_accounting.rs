@@ -94,7 +94,8 @@ fn answer(path: &str, body: &Value) -> String {
     }
     json!({"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "up-gpt",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}})
+        "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4,
+                  "prompt_tokens_details": {"cached_tokens": 2}}})
     .to_string()
 }
 
@@ -171,8 +172,8 @@ impl Gateway {
                 "oa": {"type": "openai", "base_url": format!("http://{mock_addr}/v1"), "auth": {"api_key": "sk-up"}}
             },
             "deployments": {
-                "chat": {"provider": "oa", "model": "up-gpt", "price": {"input": "1", "output": "2"}},
-                "embed": {"provider": "oa", "model": "up-embed", "price": {"input": "1", "output": "2"}}
+                "chat": {"provider": "oa", "model": "up-gpt", "price": {"input": "1", "cache_read": "1", "output": "2"}},
+                "embed": {"provider": "oa", "model": "up-embed", "price": {"input": "1", "cache_read": "1", "output": "2"}}
             },
             "models": {
                 "gpt": {"target": {"deployment": "chat"}},
@@ -577,6 +578,82 @@ async fn refusals_at_authentication_are_logged_under_the_key_they_verified() {
     let record = gw.record(&request_id(&got)).await;
     assert_eq!(record["key"], "old", "{record}");
     assert_eq!(record["reason"], "expired_api_key", "{record}");
+
+    gw.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_answers_carry_their_cost_and_cached_tokens_without_the_setting() {
+    let gw = Gateway::start("accounting-cost-in-body", json!({})).await;
+    let key = gw.key("k", json!({})).await;
+
+    // Chat Completions: priced, so the cost is in the usage although `pricing.report_in_body`
+    // is off, next to the cached-token count the provider reported (3 prompt tokens: 1 plain
+    // at $1/M, 2 cached at the $1/M fallback, 1 out at $2/M → $0.000005).
+    let (status, _, sent) = gw
+        .send(&key, "/v1/chat/completions", &[], &chat("gpt", "Say hello"))
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["usage"]["cost"], json!(0.000005), "{sent}");
+    assert_eq!(
+        sent["usage"]["cost_details"]["cache_read"],
+        json!(0.000002),
+        "{sent}"
+    );
+    assert_eq!(
+        sent["usage"]["prompt_tokens_details"]["cached_tokens"], 2,
+        "{sent}"
+    );
+
+    // Messages: the translated Anthropic usage carries the same cost and cache-read count.
+    let (status, _, sent) = gw
+        .send(
+            &key,
+            "/v1/messages",
+            &[],
+            &json!({"model": "gpt", "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "Say hello"}]}),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["usage"]["cost"], json!(0.000005), "{sent}");
+    assert_eq!(sent["usage"]["cache_read_input_tokens"], 2, "{sent}");
+
+    // Embeddings stay behind the setting: no cost in the body while it is off...
+    let (status, _, sent) = gw
+        .send(
+            &key,
+            "/v1/embeddings",
+            &[],
+            &json!({"model": "emb", "input": "hi"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["usage"].get("cost"), None, "{sent}");
+
+    // ...and the cost appears once `pricing.report_in_body` is turned on (2 tokens at $1/M).
+    let (status, body) = gw
+        .admin(
+            "PATCH",
+            "/admin/v1/settings/pricing",
+            r#"{"spec": {"report_in_body": true}}"#,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, _, sent) = gw
+        .send(
+            &key,
+            "/v1/embeddings",
+            &[],
+            &json!({"model": "emb", "input": "hi"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["usage"]["cost"], json!(0.000002), "{sent}");
 
     gw.stop().await;
 }

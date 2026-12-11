@@ -1,5 +1,8 @@
-//! `pricing.report_in_body`: a complete OpenAI- or Anthropic-dialect JSON response gets its settled
-//! cost as `usage.cost` and `usage.cost_details` (the cost groups), as JSON numbers in USD.
+//! The settled cost in the body (`pricing.report_in_body`): a complete OpenAI- or
+//! Anthropic-dialect JSON response gets its settled cost as `usage.cost` and `usage.cost_details`
+//! (the cost groups), as JSON numbers in USD. Chat dialects (Chat Completions, Messages,
+//! Responses) always report it; the other covered endpoints (Completions, Embeddings) only
+//! when the setting is on.
 
 use antirion_dialects::{Dialect, Endpoint};
 use antirion_limits::cost::CostComponents;
@@ -43,6 +46,14 @@ fn reports(endpoint: &Endpoint) -> bool {
     )
 }
 
+/// Whether the endpoint is a chat dialect, whose responses always carry their cost.
+fn is_chat(endpoint: &Endpoint) -> bool {
+    matches!(
+        endpoint.dialect,
+        Dialect::OpenAiChat | Dialect::OpenAiResponses | Dialect::AnthropicMessages
+    )
+}
+
 /// Adds the cost to the body's `usage` object; the body unchanged when it has none.
 fn with_cost(body: &[u8], cost: Nusd, components: &CostComponents) -> Option<Vec<u8>> {
     let mut v: Value = serde_json::from_slice(body).ok()?;
@@ -52,8 +63,8 @@ fn with_cost(body: &[u8], cost: Nusd, components: &CostComponents) -> Option<Vec
     serde_json::to_vec(&v).ok()
 }
 
-/// The response with its cost in the body, when the setting asks for it and the response is a
-/// complete JSON answer with a `usage` object.
+/// The response with its cost in the body, when the endpoint is a chat dialect or the setting
+/// asks for it and the response is a complete JSON answer with a `usage` object.
 pub(crate) async fn report(
     enabled: bool,
     endpoint: &Endpoint,
@@ -65,7 +76,7 @@ pub(crate) async fn report(
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("application/json"));
-    if !enabled || !reports(endpoint) || !resp.status().is_success() || !json {
+    if !(enabled || is_chat(endpoint)) || !reports(endpoint) || !resp.status().is_success() || !json {
         return resp;
     }
     let Some((cost, components)) = slot.cost_breakdown() else {
