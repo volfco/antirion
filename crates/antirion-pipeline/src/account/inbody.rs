@@ -54,10 +54,79 @@ fn is_chat(endpoint: &Endpoint) -> bool {
     )
 }
 
-/// Adds the cost to the body's `usage` object; the body unchanged when it has none.
-fn with_cost(body: &[u8], cost: Nusd, components: &CostComponents) -> Option<Vec<u8>> {
+/// The first alias count a usage reports, ignoring zeros.
+fn alias_count(usage: &Map<String, Value>, names: &[&str]) -> Option<u64> {
+    names
+        .iter()
+        .find_map(|n| usage.get(*n).and_then(Value::as_u64))
+        .filter(|n| *n > 0)
+}
+
+/// Fills the dialect-native cached-token count from a vendor alias field when the native one is
+/// absent: DeepSeek reports `prompt_cache_hit_tokens` beside the totals, others a bare
+/// `cached_tokens` or Anthropic's `cache_read_input_tokens` on an OpenAI-shaped usage. A native
+/// count the provider did report (even 0) is left alone. Whether anything was filled.
+pub(crate) fn fill_cached(usage: &mut Map<String, Value>) -> bool {
+    let nested = |usage: &mut Map<String, Value>, details_name: &str, names: &[&str]| -> bool {
+        let native = usage
+            .get(details_name)
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64);
+        if native.is_some() {
+            return false;
+        }
+        let Some(n) = alias_count(usage, names) else {
+            return false;
+        };
+        let details = usage
+            .entry(details_name.to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        match details.as_object_mut() {
+            Some(o) => {
+                o.insert("cached_tokens".into(), n.into());
+                true
+            }
+            None => false,
+        }
+    };
+    if usage.contains_key("prompt_tokens") || usage.contains_key("prompt_tokens_details") {
+        nested(
+            usage,
+            "prompt_tokens_details",
+            &[
+                "prompt_cache_hit_tokens",
+                "cached_tokens",
+                "cache_read_input_tokens",
+            ],
+        )
+    } else if usage.contains_key("input_tokens") || usage.contains_key("input_tokens_details") {
+        nested(
+            usage,
+            "input_tokens_details",
+            &["cached_tokens", "cache_read_input_tokens"],
+        )
+    } else if usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .is_none()
+        && let Some(n) = alias_count(usage, &["prompt_cache_hit_tokens", "cached_tokens"])
+    {
+        usage.insert("cache_read_input_tokens".into(), n.into());
+        true
+    } else {
+        false
+    }
+}
+
+/// Adds the cost (when priced) and the native cached-token count to the body's `usage` object;
+/// `None` when it has no usage object or nothing changed.
+fn with_cost(body: &[u8], priced: Option<(Nusd, &CostComponents)>) -> Option<Vec<u8>> {
     let mut v: Value = serde_json::from_slice(body).ok()?;
     let usage = v.get_mut("usage")?.as_object_mut()?;
+    let cached = fill_cached(usage);
+    let Some((cost, components)) = priced else {
+        return cached.then(|| serde_json::to_vec(&v).ok()).flatten();
+    };
     usage.insert("cost".into(), number(cost));
     usage.insert("cost_details".into(), details(components));
     serde_json::to_vec(&v).ok()
@@ -79,15 +148,15 @@ pub(crate) async fn report(
     if !(enabled || is_chat(endpoint)) || !reports(endpoint) || !resp.status().is_success() || !json {
         return resp;
     }
-    let Some((cost, components)) = slot.cost_breakdown() else {
-        return resp;
-    };
+    // Unpriced calls carry no cost, but a provider-reported cache count still belongs in the
+    // dialect's native usage field.
+    let priced = slot.cost_breakdown();
     let (mut parts, body) = resp.into_parts();
     let Ok(collected) = body.collect().await else {
         return Response::from_parts(parts, crate::ctx::empty());
     };
     let bytes = collected.to_bytes();
-    let out = match with_cost(&bytes, cost, &components) {
+    let out = match with_cost(&bytes, priced.as_ref().map(|(c, d)| (*c, d))) {
         Some(edited) => {
             parts
                 .headers
@@ -113,12 +182,33 @@ mod tests {
             ..CostComponents::default()
         };
         let body = serde_json::to_vec(&json!({"id": "x", "usage": {"prompt_tokens": 1}})).unwrap();
-        let out: Value = serde_json::from_slice(&with_cost(&body, Nusd(2_000_000), &c).unwrap()).unwrap();
+        let out: Value =
+            serde_json::from_slice(&with_cost(&body, Some((Nusd(2_000_000), &c))).unwrap()).unwrap();
         assert_eq!(out["usage"]["cost"], json!(0.002));
         assert_eq!(
             out["usage"]["cost_details"],
             json!({"cache_read": 0.0005, "output": 0.0015})
         );
-        assert!(with_cost(br#"{"data": []}"#, Nusd(1), &c).is_none());
+        assert!(with_cost(br#"{"data": []}"#, Some((Nusd(1), &c))).is_none());
+    }
+
+    #[test]
+    fn vendor_cache_aliases_fill_the_native_count() {
+        // DeepSeek's hit count beside the totals reaches the standard nested field, unpriced too.
+        let body = serde_json::to_vec(&json!({"usage": {"prompt_tokens": 120,
+            "prompt_cache_hit_tokens": 80, "prompt_cache_miss_tokens": 40}}))
+        .unwrap();
+        let out: Value = serde_json::from_slice(&with_cost(&body, None).unwrap()).unwrap();
+        assert_eq!(out["usage"]["prompt_tokens_details"]["cached_tokens"], 80);
+        assert_eq!(out["usage"]["prompt_cache_hit_tokens"], 80, "the alias stays");
+        // A native count the provider reported wins, including an explicit 0.
+        let body = serde_json::to_vec(&json!({"usage": {"prompt_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 7}}))
+        .unwrap();
+        assert!(with_cost(&body, None).is_none());
+        // Responses shape: a bare cached_tokens fills input_tokens_details.
+        let body = serde_json::to_vec(&json!({"usage": {"input_tokens": 10, "cached_tokens": 4}})).unwrap();
+        let out: Value = serde_json::from_slice(&with_cost(&body, None).unwrap()).unwrap();
+        assert_eq!(out["usage"]["input_tokens_details"]["cached_tokens"], 4);
     }
 }

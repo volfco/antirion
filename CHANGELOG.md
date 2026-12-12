@@ -5,6 +5,17 @@ All notable changes to Antirion are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- **An explicit reasoning-off now reaches OpenAI-family providers, and cache counts fill the
+  native field.** Translated requests that turned reasoning off (`reasoning_effort: "none"`,
+  `thinking: {type: "disabled"}`, or a peer dialect's own switch) were silently dropped when the
+  deployment's effort list did not contain "none" — the bundled default list did not — leaving
+  the provider's default (often reasoning on) in place. The default list now includes "none",
+  and an off that still cannot be sent is reported as a dropped field. Same-dialect answers
+  whose provider reports cache hits under a vendor alias (`prompt_cache_hit_tokens`, a bare
+  `cached_tokens`) now carry the count in the dialect's native usage field too.
+
 ### Added
 
 - **Automatic import of upstream model prices.** Providers that return a price with each model

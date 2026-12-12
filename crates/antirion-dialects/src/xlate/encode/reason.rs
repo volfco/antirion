@@ -108,7 +108,7 @@ impl Enc<'_> {
         match self.t.control {
             Control::Effort => {}
             Control::None => {
-                if matches!(r.mode, Mode::On | Mode::Adaptive) {
+                if self.reasoning_asked() {
                     self.drop_reasoning();
                 }
                 return None;
@@ -127,6 +127,9 @@ impl Enc<'_> {
                 if supported.contains(&Effort::None) {
                     Some("none".into())
                 } else {
+                    // Omitting it would leave the provider's default (often reasoning on) in
+                    // place, so the drop must be reported, not silent.
+                    self.drop_reasoning();
                     None
                 }
             }
@@ -172,13 +175,13 @@ impl Enc<'_> {
                 }
             },
             Control::None => {
-                if matches!(r.mode, Mode::On | Mode::Adaptive) {
+                if self.reasoning_asked() {
                     self.drop_reasoning();
                 }
                 (Thinking::Omitted, None)
             }
             Control::Effort | Control::Level => {
-                if matches!(r.mode, Mode::On | Mode::Adaptive) {
+                if self.reasoning_asked() {
                     self.drop_reasoning();
                 }
                 (Thinking::Omitted, None)
@@ -302,7 +305,7 @@ impl Enc<'_> {
                 }
             },
             Control::None | Control::Effort | Control::Adaptive => {
-                if matches!(r.mode, Mode::On | Mode::Adaptive) {
+                if self.reasoning_asked() {
                     self.drop_reasoning();
                 }
             }

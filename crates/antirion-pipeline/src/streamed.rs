@@ -506,13 +506,13 @@ mod tests {
         );
         assert!(chat(true, true));
         assert!(
-            stream_reports_cost(
+            !stream_reports_cost(
                 false,
                 false,
                 Dialect::OpenAiCompletions,
                 ClientDialect::Chat,
                 Cell::Identity
-            ) == false,
+            ),
             "legacy completions are not a chat dialect"
         );
         assert!(

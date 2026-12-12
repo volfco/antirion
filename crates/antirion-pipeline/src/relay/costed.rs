@@ -44,6 +44,7 @@ pub(super) fn with_cost(frame: &Bytes, cost: Nusd, components: &CostComponents) 
             out.push_str(line);
             continue;
         };
+        crate::account::fill_cached(usage);
         usage.insert("cost".into(), crate::account::cost_number(cost));
         usage.insert(
             "cost_details".into(),
@@ -69,11 +70,15 @@ mod tests {
             output: Nusd(2_000_000),
             ..CostComponents::default()
         };
-        let chat = Bytes::from("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n");
+        let chat = Bytes::from(
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"prompt_cache_hit_tokens\":80}}\n\n",
+        );
         let out = with_cost(&chat, Nusd(2_000_000), &c);
         let text = std::str::from_utf8(&out).unwrap();
         let v: Value = serde_json::from_str(text.trim().strip_prefix("data: ").unwrap()).unwrap();
         assert_eq!(v["usage"]["cost"], json!(0.002));
+        // The vendor alias fills the native cached-token count on streamed usage too.
+        assert_eq!(v["usage"]["prompt_tokens_details"]["cached_tokens"], 80);
         assert!(text.ends_with("\n\n"));
         let anthropic = Bytes::from(
             "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n",

@@ -131,7 +131,7 @@ impl Target {
             } else {
                 Control::None
             },
-            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            efforts: vec!["none".into(), "low".into(), "medium".into(), "high".into()],
             min_budget: None,
             max_budget: None,
             can_disable: true,

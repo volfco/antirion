@@ -337,3 +337,50 @@ fn orphan_anthropic_delta_is_malformed() {
         json!({"type": "content_block_delta", "index": 7, "delta": {"type": "text_delta", "text": "x"}});
     assert!(t.push(None, &orphan).is_err());
 }
+
+#[test]
+fn reasoning_off_reaches_openai_family_targets() {
+    // The standard switch and each dialect's own arrive as one IR mode and must be sent.
+    let chat = json!({"model": "m", "reasoning_effort": "none",
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let out = translate(Client::Chat, chat.clone(), Upstream::Chat);
+    assert_eq!(out["reasoning_effort"], "none");
+    let out = translate(Client::Chat, chat, Upstream::Responses);
+    assert_eq!(out["reasoning"]["effort"], "none");
+
+    let anthropic = json!({"model": "m", "max_tokens": 50, "thinking": {"type": "disabled"},
+                           "messages": [{"role": "user", "content": "hi"}]});
+    let out = translate(Client::Anthropic, anthropic, Upstream::Chat);
+    assert_eq!(out["reasoning_effort"], "none");
+
+    // The Chat extension form of the Anthropic switch.
+    let chat = json!({"model": "m", "thinking": {"type": "disabled"},
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let out = translate(Client::Chat, chat, Upstream::Chat);
+    assert_eq!(out["reasoning_effort"], "none");
+}
+
+#[test]
+fn reasoning_off_that_cannot_be_sent_is_reported() {
+    // A deployment whose declared efforts have no "none" cannot be told to turn reasoning off;
+    // that must be a reported drop (strict policies then refuse it), never a silent omission
+    // that leaves the provider's default on.
+    let body = json!({"model": "m", "reasoning_effort": "none",
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let mut t = Target::defaults(Upstream::Chat);
+    t.efforts = vec!["low".into(), "medium".into(), "high".into()];
+    let e = encoded(Client::Chat, &body, &t, &Policy::default());
+    assert!(e.body.get("reasoning_effort").is_none());
+    assert_eq!(e.warnings.entries(), ["dropped=reasoning_effort"]);
+
+    // A target with no reasoning control at all reports an explicit off the same way.
+    let anthropic = json!({"model": "m", "max_tokens": 50, "thinking": {"type": "disabled"},
+                           "messages": [{"role": "user", "content": "hi"}]});
+    let e = encoded(
+        Client::Anthropic,
+        &anthropic,
+        &Target::defaults(Upstream::Anthropic),
+        &Policy::default(),
+    );
+    assert_eq!(e.warnings.entries(), ["dropped=thinking"]);
+}

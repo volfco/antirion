@@ -54,7 +54,7 @@ pub(super) fn encode(e: &mut Enc<'_>) -> Value {
     let (mut thinking, _) = if claude {
         e.anthropic_thinking(max_tokens.unwrap_or(e.t.max_output_tokens.unwrap_or(e.t.default_max_tokens)))
     } else {
-        if e.reasoning_asked() && !matches!(req.reason.mode, crate::xlate::ir::Mode::Off) {
+        if e.reasoning_asked() {
             let src = req.reason.src.clone();
             e.warn(Kind::Dropped, &src);
         }

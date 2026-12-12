@@ -36,7 +36,7 @@ use serde_json::Value;
 
 pub(crate) use self::deferred::{Deferred, DeferredCall, settle_deferred};
 pub(crate) use self::inbody::{
-    details as cost_details_json, number as cost_number, report as report_in_body,
+    details as cost_details_json, fill_cached, number as cost_number, report as report_in_body,
 };
 pub(crate) use self::settle::{End, StreamEnd, settle};
 pub(crate) use self::shadow::{ShadowCall, ShadowFacts, auxiliary_line, charge_line, settle_shadow};

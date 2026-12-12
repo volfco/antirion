@@ -236,7 +236,9 @@ impl Capabilities {
             }
             "native_structured_output" => Value::Bool(openai_family || kind == ProviderType::Gemini),
             "reasoning_control" => Value::from(if openai_family { "effort" } else { "none" }),
-            "reasoning_efforts" => Value::from(vec!["low", "medium", "high"]),
+            // "none" is the off switch: OpenAI, xAI, Groq and DeepSeek all accept it, and the
+            // providers that default to reasoning on need it sent explicitly.
+            "reasoning_efforts" => Value::from(vec!["none", "low", "medium", "high"]),
             "reasoning_family" => Value::from(match kind {
                 ProviderType::Anthropic | ProviderType::AnthropicCompatible | ProviderType::Bedrock => {
                     "anthropic"
@@ -347,6 +349,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn openai_family_defaults_include_the_reasoning_off_switch() {
+        // Providers that default to reasoning on (DeepSeek, xAI, gpt-5) take reasoning_effort
+        // "none"; without it in the default list an explicit off was silently dropped.
+        for kind in [
+            ProviderType::OpenAi,
+            ProviderType::AzureOpenAi,
+            ProviderType::OpenAiCompatible,
+            ProviderType::Preset(Preset::DeepSeek),
+            ProviderType::Preset(Preset::Xai),
+        ] {
+            let caps = Capabilities::resolve(kind, None, None);
+            assert_eq!(caps.get("reasoning_control").0, json!("effort"), "{kind:?}");
+            assert_eq!(
+                caps.get("reasoning_efforts").0,
+                json!(["none", "low", "medium", "high"]),
+                "{kind:?}"
+            );
+        }
+    }
 
     #[test]
     fn cloudflare_serves_openai_compatible_operations() {
