@@ -21,9 +21,9 @@ fn usage_of(v: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
     v.pointer_mut("/response/usage")?.as_object_mut()
 }
 
-/// The frame with the cost added to the usage its `data:` line reports; unchanged when it reports
-/// none.
-pub(super) fn with_cost(frame: &Bytes, cost: Nusd, components: &CostComponents) -> Bytes {
+/// The frame with the settled cost (when priced) and the native cached-token count added to the
+/// usage its `data:` line reports; unchanged when it reports no usage or neither applied.
+pub(super) fn with_cost(frame: &Bytes, priced: Option<(Nusd, &CostComponents)>) -> Bytes {
     let Ok(text) = std::str::from_utf8(frame) else {
         return frame.clone();
     };
@@ -44,16 +44,22 @@ pub(super) fn with_cost(frame: &Bytes, cost: Nusd, components: &CostComponents) 
             out.push_str(line);
             continue;
         };
-        crate::account::fill_cached(usage);
-        usage.insert("cost".into(), crate::account::cost_number(cost));
-        usage.insert(
-            "cost_details".into(),
-            crate::account::cost_details_json(components),
-        );
-        out.push_str("data: ");
-        out.push_str(&v.to_string());
-        out.push_str(ending);
-        changed = true;
+        let filled = crate::account::fill_cached(usage);
+        if let Some((cost, components)) = priced {
+            usage.insert("cost".into(), crate::account::cost_number(cost));
+            usage.insert(
+                "cost_details".into(),
+                crate::account::cost_details_json(components),
+            );
+        }
+        if filled || priced.is_some() {
+            out.push_str("data: ");
+            out.push_str(&v.to_string());
+            out.push_str(ending);
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
     }
     if changed { Bytes::from(out) } else { frame.clone() }
 }
@@ -73,7 +79,7 @@ mod tests {
         let chat = Bytes::from(
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"prompt_cache_hit_tokens\":80}}\n\n",
         );
-        let out = with_cost(&chat, Nusd(2_000_000), &c);
+        let out = with_cost(&chat, Some((Nusd(2_000_000), &c)));
         let text = std::str::from_utf8(&out).unwrap();
         let v: Value = serde_json::from_str(text.trim().strip_prefix("data: ").unwrap()).unwrap();
         assert_eq!(v["usage"]["cost"], json!(0.002));
@@ -83,14 +89,23 @@ mod tests {
         let anthropic = Bytes::from(
             "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n",
         );
-        let out = with_cost(&anthropic, Nusd(1), &c);
+        let out = with_cost(&anthropic, Some((Nusd(1), &c)));
         assert!(
             std::str::from_utf8(&out)
                 .unwrap()
                 .starts_with("event: message_delta\ndata: {")
         );
         let plain = Bytes::from("data: {\"choices\":[]}\n\n");
-        assert_eq!(with_cost(&plain, Nusd(1), &c), plain);
+        assert_eq!(with_cost(&plain, Some((Nusd(1), &c))), plain);
+        // Unpriced: no cost is added, but the alias still fills the native count...
+        let out = with_cost(&chat, None);
+        let text = std::str::from_utf8(&out).unwrap();
+        let v: Value = serde_json::from_str(text.trim().strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(v["usage"]["prompt_tokens_details"]["cached_tokens"], 80);
+        assert!(v["usage"].get("cost").is_none(), "{v}");
+        // ...and a frame with nothing to fill passes through byte-identical.
+        let plain = Bytes::from("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n");
+        assert_eq!(with_cost(&plain, None), plain);
         assert!(carries_usage(&json!({"response": {"usage": {}}})));
         assert!(!carries_usage(&json!({"usage": null})));
     }

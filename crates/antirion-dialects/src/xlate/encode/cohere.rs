@@ -12,6 +12,11 @@ use crate::xlate::warn::Kind;
 pub(super) fn encode(e: &mut Enc<'_>) -> Value {
     e.web_search();
     let req = e.req;
+    if e.reasoning_asked() {
+        // Cohere bodies carry no reasoning control; report the drop like every other encoder.
+        let src = req.reason.src.clone();
+        e.warn(Kind::Dropped, &src);
+    }
     let mut out = Map::new();
     out.insert("model".into(), Value::from(e.t.model.as_str()));
     let messages: Vec<Value> = super::chat::messages(e).into_iter().map(message).collect();

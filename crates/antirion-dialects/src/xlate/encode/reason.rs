@@ -116,6 +116,8 @@ impl Enc<'_> {
             _ => {
                 if matches!(r.mode, Mode::On | Mode::Adaptive) {
                     self.approximate();
+                } else if r.mode == Mode::Off {
+                    self.drop_reasoning();
                 }
                 return None;
             }
@@ -202,12 +204,10 @@ impl Enc<'_> {
                 if self.t.can_disable {
                     (Thinking::Disabled, None)
                 } else {
+                    // No lowest-effort fallback is sent: callers drop the effort whenever
+                    // thinking is omitted or disabled, so reporting it here would be dead.
                     self.approximate();
-                    let lowest = ADAPTIVE_ORDER
-                        .into_iter()
-                        .find(|e| supported.contains(e))
-                        .unwrap_or(Effort::Low);
-                    (Thinking::Omitted, Some(lowest.as_str().to_owned()))
+                    (Thinking::Omitted, None)
                 }
             }
             Mode::On | Mode::Adaptive => {

@@ -417,7 +417,11 @@ fn malformed(setup: &Setup) -> Ending {
 fn costed(setup: &Setup, held: Vec<Bytes>, closing: Vec<Bytes>) -> Vec<Bytes> {
     let frames = held.into_iter().chain(closing);
     match setup.account.cost_breakdown().filter(|_| setup.report_cost) {
-        Some((cost, components)) => frames.map(|f| costed::with_cost(&f, cost, &components)).collect(),
+        Some((cost, components)) => frames
+            .map(|f| costed::with_cost(&f, Some((cost, &components))))
+            .collect(),
+        // Unpriced: no cost to add, but a vendor cache alias still fills the native count.
+        None if setup.report_cost => frames.map(|f| costed::with_cost(&f, None)).collect(),
         None => frames.collect(),
     }
 }

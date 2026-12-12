@@ -384,3 +384,36 @@ fn reasoning_off_that_cannot_be_sent_is_reported() {
     );
     assert_eq!(e.warnings.entries(), ["dropped=thinking"]);
 }
+
+#[test]
+fn reasoning_off_on_controls_without_an_off_switch_is_reported() {
+    let body = json!({"model": "m", "reasoning_effort": "none",
+                      "messages": [{"role": "user", "content": "hi"}]});
+    // A Chat-shaped target misdeclared with a budget control: nothing is sent for off.
+    let mut t = Target::defaults(Upstream::Chat);
+    t.control = Control::Budget;
+    let e = encoded(Client::Chat, &body, &t, &Policy::default());
+    assert!(e.body.get("reasoning_effort").is_none());
+    assert_eq!(e.warnings.entries(), ["dropped=reasoning_effort"]);
+
+    // Cohere bodies carry no reasoning control at all.
+    let e = encoded(
+        Client::Chat,
+        &body,
+        &Target::defaults(Upstream::Cohere),
+        &Policy::default(),
+    );
+    assert_eq!(e.warnings.entries(), ["dropped=reasoning_effort"]);
+
+    // Adaptive Anthropic without disable support: off is approximated by omission, and no
+    // effort is sent alongside the omitted thinking.
+    let mut t = Target::defaults(Upstream::Anthropic);
+    t.control = Control::Adaptive;
+    t.can_disable = false;
+    let anthropic = json!({"model": "m", "max_tokens": 50, "thinking": {"type": "disabled"},
+                           "messages": [{"role": "user", "content": "hi"}]});
+    let e = encoded(Client::Anthropic, &anthropic, &t, &Policy::default());
+    assert!(e.body.get("thinking").is_none(), "{}", e.body);
+    assert!(e.body.get("output_config").is_none(), "{}", e.body);
+    assert_eq!(e.warnings.entries(), ["approximated=thinking"]);
+}

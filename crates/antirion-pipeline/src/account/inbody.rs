@@ -81,6 +81,11 @@ pub(crate) fn fill_cached(usage: &mut Map<String, Value>) -> bool {
         let details = usage
             .entry(details_name.to_owned())
             .or_insert_with(|| Value::Object(Map::new()));
+        if !details.is_object() {
+            // A null or malformed details value carries no native count; replace it so the
+            // alias count has somewhere to go (accounting already bills the alias).
+            *details = Value::Object(Map::new());
+        }
         match details.as_object_mut() {
             Some(o) => {
                 o.insert("cached_tokens".into(), n.into());
@@ -206,6 +211,12 @@ mod tests {
             "prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 7}}))
         .unwrap();
         assert!(with_cost(&body, None).is_none());
+        // A null details object is replaced so the alias count still lands.
+        let body = serde_json::to_vec(&json!({"usage": {"prompt_tokens": 10,
+            "prompt_tokens_details": null, "prompt_cache_hit_tokens": 7}}))
+        .unwrap();
+        let out: Value = serde_json::from_slice(&with_cost(&body, None).unwrap()).unwrap();
+        assert_eq!(out["usage"]["prompt_tokens_details"]["cached_tokens"], 7);
         // Responses shape: a bare cached_tokens fills input_tokens_details.
         let body = serde_json::to_vec(&json!({"usage": {"input_tokens": 10, "cached_tokens": 4}})).unwrap();
         let out: Value = serde_json::from_slice(&with_cost(&body, None).unwrap()).unwrap();
