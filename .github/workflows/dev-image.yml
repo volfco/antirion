@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Image tag, e.g. v0.1.1-dev.4
+        description: Image tag, e.g. v0.1.2-dev.1
         required: true
         type: string
   push:
