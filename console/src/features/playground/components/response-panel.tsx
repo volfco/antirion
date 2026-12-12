@@ -15,6 +15,8 @@ import { Table, Td, Th, Tr } from '@/components/ui/table';
 import { ApiError, describeError } from '@/lib/api/client';
 import { cn } from '@/lib/cn';
 import { formatCount, formatLatency, formatMoney, plural } from '@/lib/format';
+
+import { formatOutputTps } from '@/features/request-log/types';
 import { useProviderType } from '@/stores/provider-types';
 
 import { readout, type Run } from '../use-send';
@@ -135,7 +137,7 @@ export function ResponsePanel({ run, onContinue }: { run: Run | null; onContinue
       ) : (
         <dl
           aria-label="Usage, cost and timing"
-          className="grid grid-cols-2 gap-px border-y border-line bg-line sm:grid-cols-4"
+          className="grid grid-cols-2 gap-px border-y border-line bg-line sm:grid-cols-3 lg:grid-cols-5"
         >
           <Figure
             label="Tokens in · out"
@@ -157,7 +159,17 @@ export function ResponsePanel({ run, onContinue }: { run: Run | null; onContinue
           <Figure
             label="Time to first token"
             value={
-              figures.ttft === null ? (run.input.stream ? '—' : 'Not streamed') : formatLatency(figures.ttft)
+              figures.ttft === null
+                ? run.input.stream
+                  ? '—'
+                  : 'Not streamed'
+                : formatLatency(figures.ttft)
+            }
+          />
+          <Figure
+            label="TPS"
+            value={
+              !run.input.stream ? '—' : (formatOutputTps(figures.tps) ?? '—')
             }
           />
         </dl>

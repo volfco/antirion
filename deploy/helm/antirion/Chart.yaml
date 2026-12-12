@@ -2,8 +2,8 @@ apiVersion: v2
 name: antirion
 description: An AI gateway. Standalone with an embedded store, or a cluster on PostgreSQL and Valkey (external or bundled).
 type: application
-version: 0.1.1-dev.3
-appVersion: "0.1.1-dev.3"
+version: 0.1.1-dev.4
+appVersion: "0.1.1-dev.4"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/eliasbiondo/antirion
 sources:

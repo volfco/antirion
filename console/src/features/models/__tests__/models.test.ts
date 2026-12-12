@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { RouteResource } from '@/lib/api/types';
 
-import { addModelSchema, applyModelEdit, deploymentNameFor, EMPTY_ADD_MODEL, fromModelSpec } from '../form';
+import {
+  addModelSchema,
+  applyModelEdit,
+  deploymentNameFor,
+  EMPTY_ADD_MODEL,
+  fromModelSpec,
+  modelNameFor,
+} from '../form';
 import { collectLeaves, fallbackChain, modalityOf } from '../types';
 import { paramCount, paramRows, paramsError, paramsOf, withAlias } from '../components/alias-dialog';
 
@@ -40,6 +47,13 @@ describe('route trees', () => {
 describe('model forms', () => {
   it('names deployments from provider and upstream id', () => {
     expect(deploymentNameFor('openai', 'gpt-4o-2024-08-06')).toBe('openai-gpt-4o-2024-08-06');
+  });
+  it('suggests app model names as provider/upstream slug', () => {
+    expect(modelNameFor('openai', 'gpt-4o-mini')).toBe('openai/gpt-4o-mini');
+    expect(modelNameFor('meta', 'llama-3.1:8b')).toBe('meta/llama-3-1-8b');
+    expect(modelNameFor('bedrock', 'anthropic.claude-3-5-sonnet:0')).toBe(
+      'bedrock/anthropic-claude-3-5-sonnet-0',
+    );
   });
   it('requires both prices or neither', () => {
     const v = { ...EMPTY_ADD_MODEL, name: 'm', provider: 'p', upstreamModel: 'x', inputPrice: '1' };

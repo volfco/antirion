@@ -18,7 +18,7 @@ import type { GuardrailSpec } from '@/features/safety/rules';
 
 import { useContentRetention } from '../hooks';
 import { countsInWords, examplePlaceholder, type PiiHandling, piiHandling, replacingRules } from '../pii';
-import { ttftMs } from '../types';
+import { formatTtftWithTps, outputTokensPerSecond, ttftMs } from '../types';
 import { requestMessages, responseView, storedBody, type TranscriptMessage } from '../transcript';
 
 /** A block of code or JSON with copy and, optionally, a wrap switch. */
@@ -415,7 +415,9 @@ export function ResponseTab({ record }: { record: LogRecord }) {
           : record.response_headers['content-type'] || 'application/json'}
       </span>
       {record.usage.output != null ? <span>{plural(record.usage.output, 'output token')}</span> : null}
-      {ttft !== null ? <span>First token after {formatLatency(ttft)}</span> : null}
+      {ttft !== null ? (
+        <span>First token after {formatTtftWithTps(ttft, outputTokensPerSecond(record))}</span>
+      ) : null}
       {view.finishReasons.length ? (
         <span>Finished: {view.finishReasons.join(', ').replace(/_/g, ' ')}</span>
       ) : null}

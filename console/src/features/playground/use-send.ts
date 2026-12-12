@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { LogRecord } from '@/lib/api/types';
 
-import { costUsd, latencyMs, ttftMs } from '@/features/request-log/types';
+import { costUsd, latencyMs, outputTokensPerSecond, ttftMs } from '@/features/request-log/types';
 import { responseView } from '@/features/request-log/transcript';
 
 import { playgroundApi, sendPlayground, type SendHead, type SendInput } from './api';
@@ -36,6 +36,7 @@ export interface Readout {
   cost: number | null;
   latency: number | null;
   ttft: number | null;
+  tps: number | null;
   /** Whether the figures come from the gateway's record. */
   recorded: boolean;
 }
@@ -43,22 +44,35 @@ export interface Readout {
 export function readout(run: Run): Readout {
   const r = run.record;
   if (r) {
+    const output = r.usage.output ?? run.answer.usage.output;
     return {
       input: r.usage.input ?? run.answer.usage.input,
-      output: r.usage.output ?? run.answer.usage.output,
+      output,
       cost: costUsd(r),
       latency: latencyMs(r),
       ttft: run.input.stream ? ttftMs(r) : null,
+      tps: run.input.stream ? outputTokensPerSecond(r, { output }) : null,
       recorded: true,
     };
   }
   const cost = run.head?.headers['x-antirion-cost'];
+  const output = run.answer.usage.output;
+  const ttft = run.input.stream && run.firstAt !== null ? run.firstAt - run.startedAt : null;
+  const endedAt = run.endedAt;
+  const tps =
+    run.input.stream && ttft !== null && endedAt !== null && output != null && output > 0
+      ? (() => {
+          const generating = endedAt - run.firstAt!;
+          return generating > 0 ? output / (generating / 1000) : null;
+        })()
+      : null;
   return {
     input: run.answer.usage.input,
-    output: run.answer.usage.output,
+    output,
     cost: cost !== undefined && Number.isFinite(Number(cost)) ? Number(cost) : null,
-    latency: run.endedAt !== null ? run.endedAt - run.startedAt : null,
-    ttft: run.input.stream && run.firstAt !== null ? run.firstAt - run.startedAt : null,
+    latency: endedAt !== null ? endedAt - run.startedAt : null,
+    ttft,
+    tps,
     recorded: false,
   };
 }

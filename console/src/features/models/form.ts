@@ -131,14 +131,30 @@ export function unusedDeployments(
   return deployments.filter((d) => !used.has(d.name));
 }
 
-/** A deployment name for a provider and upstream model: `openai-gpt-4o`. */
-export function deploymentNameFor(provider: string, upstream: string): string {
-  return `${provider}-${upstream}`
+function slugSegment(segment: string): string {
+  return segment
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 63);
+    .replace(/^-|-$/g, '');
+}
+
+/** A deployment name for a provider and upstream model: `openai-gpt-4o`. */
+export function deploymentNameFor(provider: string, upstream: string): string {
+  return slugSegment(`${provider}-${upstream}`).slice(0, 63);
+}
+
+/** The name apps send: `openai/gpt-4o-mini` from provider and upstream id. */
+export function modelNameFor(provider: string, upstream: string): string {
+  const p = provider.trim();
+  const u = upstream.trim();
+  if (!p || !u) return '';
+  const modelPart = u
+    .split('/')
+    .map(slugSegment)
+    .filter(Boolean)
+    .join('/');
+  return modelPart ? `${p}/${modelPart}`.slice(0, 128) : '';
 }
 
 export function toModelSpec(v: AddModelValues): ModelSpec {

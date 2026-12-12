@@ -1,5 +1,7 @@
 import type { LogRecord } from '@/lib/api/types';
 
+import { formatCount, formatLatency } from '@/lib/format';
+
 export type StatusClass = '2xx' | '4xx' | '5xx';
 
 /** How the response cache answered: a hit, a semantic hit, a miss, or not consulted. */
@@ -114,6 +116,40 @@ export function latencyMs(r: LogRecord): number | null {
 
 export function ttftMs(r: LogRecord): number | null {
   return num(r.timing.ttft_ms);
+}
+
+/**
+ * Output tokens per second after the first token: from `timing.tpot_ms` when the gateway measured
+ * it, otherwise `output / (total_ms − ttft_ms)`.
+ */
+export function outputTokensPerSecond(
+  r: LogRecord,
+  usage?: { output?: number | null },
+): number | null {
+  const output = usage?.output ?? r.usage.output;
+  if (output == null || output <= 0) return null;
+  const tpot = num(r.timing.tpot_ms);
+  if (tpot !== null && tpot > 0) return 1000 / tpot;
+  const total = latencyMs(r);
+  if (total === null) return null;
+  const ttft = ttftMs(r);
+  const generating = ttft !== null ? total - ttft : total;
+  if (generating <= 0) return null;
+  if (ttft === null && r.stream === null) return null;
+  return output / (generating / 1000);
+}
+
+/** Rounded tok/s for inline display, or null when it cannot be computed. */
+export function formatOutputTps(tps: number | null | undefined): string | null {
+  if (tps == null || !Number.isFinite(tps) || tps <= 0) return null;
+  return `${formatCount(Math.round(tps))} tok/s`;
+}
+
+/** Latency to the first token, with generation speed after it when known. */
+export function formatTtftWithTps(ttft: number | null, tps: number | null | undefined): string {
+  if (ttft === null) return '—';
+  const speed = formatOutputTps(tps);
+  return speed ? `${formatLatency(ttft)} · ${speed}` : formatLatency(ttft);
 }
 
 export function costUsd(r: LogRecord): number | null {

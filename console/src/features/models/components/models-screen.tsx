@@ -16,6 +16,7 @@ import { MarkTile, ModelMark, ProviderMark } from '@/components/ui/marks';
 import { KeyboardHints } from '@/components/ui/keyboard-hints';
 import { MasterDetail, SelectableList } from '@/components/ui/list-detail';
 import { UpdatedAt } from '@/components/ui/misc';
+import { Drawer } from '@/components/ui/overlay';
 import { EmptyAction, EmptyState, LoadError, LoadingRows, NoMatch } from '@/components/ui/states';
 import { CountNote, Truncate } from '@/components/ui/table';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -222,6 +223,8 @@ export function ModelsScreen() {
   const filters = toModelFilters(url.filters);
   const [selected, setSelected] = useQueryParam('model');
   const [drawer, setDrawer] = useState<'add' | 'route' | 'edit' | 'lifecycle' | 'provider' | null>(null);
+  /** A route-following Model opened from the Routing tab: full detail in a drawer, not the Models list. */
+  const [routeDetail, setRouteDetail] = useState<string | null>(null);
 
   const measures = useMemo(() => {
     if (!usage.data) return null;
@@ -270,6 +273,16 @@ export function ModelsScreen() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   };
   const openModel = (name: string) => replaceParams({ tab: null, model: name });
+  /** Opens a Model's detail drawer from the Routing tab without leaving it. */
+  const openRouteModel = (name: string) => {
+    replaceParams({ tab: 'routing', model: name });
+    setRouteDetail(name);
+  };
+  const routeDetailView = routeDetail ? views.find((v) => v.name === routeDetail) : undefined;
+  const editingView =
+    drawer === 'edit' || drawer === 'lifecycle'
+      ? ((selected ? views.find((v) => v.name === selected) : undefined) ?? current)
+      : undefined;
 
   const canAccess = useCan('listAccessRequests');
   const loadAccess = useCatalog((s) => s.loadAccess);
@@ -339,7 +352,7 @@ export function ModelsScreen() {
       ) : null}
       {tab === 'aliases' && views.length > 0 ? <AliasesTab views={views} onOpenModel={openModel} /> : null}
       {tab === 'routing' && views.length > 0 ? (
-        <RoutingTab views={views} onOpenModel={openModel} onAddRoute={() => setDrawer('route')} />
+        <RoutingTab views={views} onOpenModel={openRouteModel} onAddRoute={() => setDrawer('route')} />
       ) : null}
       {tab === 'policy' && views.length > 0 ? <PolicyTab views={views} /> : null}
       {tab === 'activity' && views.length > 0 ? <ActivityTab onOpenModel={openModel} /> : null}
@@ -562,12 +575,39 @@ export function ModelsScreen() {
           void loadProviders().then(() => setDrawer('add'));
         }}
       />
-      {(drawer === 'edit' || drawer === 'lifecycle') && current ? (
+      {routeDetailView ? (
+        <Drawer
+          open
+          onClose={() => {
+            setRouteDetail(null);
+            replaceParams({ model: null });
+          }}
+          title={routeDetailView.displayName || routeDetailView.name}
+          subtitle={routeDetailView.name}
+          width="lg"
+        >
+          <div className="-mx-5 -my-4">
+            <ModelDetail
+              view={routeDetailView}
+              defaults={defaultsOf(routeDetailView.name)}
+              onEdit={(focus) => {
+                setRouteDetail(null);
+                setDrawer(focus === 'lifecycle' ? 'lifecycle' : 'edit');
+              }}
+              onOpenModel={openRouteModel}
+            />
+          </div>
+        </Drawer>
+      ) : null}
+      {editingView ? (
         <EditModelDrawer
-          key={`${current.name}-${drawer}`}
-          model={current.model}
+          key={`${editingView.name}-${drawer}`}
+          model={editingView.model}
           focus={drawer === 'lifecycle' ? 'lifecycle' : undefined}
-          onClose={() => setDrawer(null)}
+          onClose={() => {
+            setDrawer(null);
+            if (tab === 'routing' && selected) setRouteDetail(selected);
+          }}
         />
       ) : null}
     </>

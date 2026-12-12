@@ -33,6 +33,8 @@ import {
   paramChanges,
   paramValue,
   protocolCall,
+  formatTtftWithTps,
+  outputTokensPerSecond,
   ttftMs,
 } from '../types';
 import { CodeBlock as Json, MessagesTab, RequestTab, ResponseTab } from './drawer-content';
@@ -610,7 +612,10 @@ export function LogDrawer({
                       ...(r.usage.input_cache_read
                         ? [{ label: 'Cached input tokens', value: formatTokens(r.usage.input_cache_read) }]
                         : []),
-                      { label: 'Time to first token', value: formatLatency(ttftMs(r)) },
+                      {
+                        label: 'Time to first token',
+                        value: formatTtftWithTps(ttftMs(r), outputTokensPerSecond(r)),
+                      },
                       ...(money(cost?.auxiliary)
                         ? [
                             {

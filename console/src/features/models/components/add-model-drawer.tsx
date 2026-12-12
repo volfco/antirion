@@ -27,6 +27,7 @@ import {
   addModelSchema,
   deploymentNameFor,
   EMPTY_ADD_MODEL,
+  modelNameFor,
   toModelSpec,
   unusedDeployments,
 } from '../form';
@@ -48,12 +49,6 @@ const STATUS_HINTS: Record<AddModelValues['lifecycle'], string> = {
   preview: 'Only the teams you list can use it, with no uptime commitment.',
   restricted: 'Apps must ask for access, and an admin approves each request.',
 };
-
-/** A model's name from the provider's id: "gpt-4o-2024-08-06" stays, "anthropic.claude-x:0" → "claude-x". */
-function suggestedName(upstream: string): string {
-  const last = upstream.trim().split('/').pop() ?? '';
-  return last.replace(/^[a-z]+\./, '').replace(/:\d+$/, '');
-}
 
 /** A catalog price in the reader's unit: "$0.15" per 1M, "$0.00015" per 1K. */
 function money(perMillion: string, unit: TokenUnit): string {
@@ -162,7 +157,7 @@ export function AddModelDrawer({
     setValues((v) => ({
       ...v,
       upstreamModel: upstream,
-      name: nameTouched ? v.name : suggestedName(upstream),
+      name: nameTouched ? v.name : modelNameFor(v.provider, upstream),
     }));
     setErrors(({ upstreamModel: _u, name: _n, ...rest }) => rest);
   };
@@ -177,7 +172,7 @@ export function AddModelDrawer({
     setValues((v) => ({
       ...v,
       existingDeployment: name,
-      name: nameTouched || !dep ? v.name : suggestedName(dep.spec.model),
+      name: nameTouched || !dep ? v.name : modelNameFor(dep.spec.provider, dep.spec.model),
     }));
     setErrors(({ existingDeployment: _e, name: _n, ...rest }) => rest);
   };
@@ -391,7 +386,14 @@ export function AddModelDrawer({
                   >
                     <Combobox
                       value={values.provider}
-                      onChange={(v) => set('provider', v)}
+                      onChange={(v) => {
+                        setValues((prev) => ({
+                          ...prev,
+                          provider: v,
+                          name: nameTouched ? prev.name : modelNameFor(v, prev.upstreamModel),
+                        }));
+                        if (errors.provider) setErrors(({ provider: _p, ...rest }) => rest);
+                      }}
                       placeholder={noProviders ? 'No providers yet' : 'Select a provider'}
                       disabled={noProviders}
                       options={providers.map((p) => ({

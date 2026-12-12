@@ -27,6 +27,8 @@ import {
   type LogSort,
   promptPreview,
   protocolCall,
+  formatTtftWithTps,
+  outputTokensPerSecond,
   ttftMs,
 } from '../types';
 
@@ -193,6 +195,7 @@ export function LogTable(props: LogTableProps) {
   const cell = (id: string, r: LogRecord): ReactNode => {
     const latency = latencyMs(r);
     const ttft = ttftMs(r);
+    const tps = outputTokensPerSecond(r);
     switch (id) {
       case 'time':
         return (
@@ -267,14 +270,16 @@ export function LogTable(props: LogTableProps) {
               {formatLatency(latency)}
             </span>
             {ttft !== null && !ttftColumn ? (
-              <span className="ml-1.5 text-caption text-dim">ttft {formatLatency(ttft)}</span>
+              <span className="ml-1.5 text-caption text-dim">
+                ttft {formatTtftWithTps(ttft, tps)}
+              </span>
             ) : null}
           </Td>
         );
       case 'ttft':
         return (
           <Td key={id} numeric>
-            {ttft !== null ? formatLatency(ttft) : <span className="text-dim">—</span>}
+            {ttft !== null ? formatTtftWithTps(ttft, tps) : <span className="text-dim">—</span>}
           </Td>
         );
       case 'cost':

@@ -22,6 +22,9 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      tags:
+        - antirion:local
+        - antirion:latest
       args:
         CARGO_BUILD_JOBS: ${ANTIRION_BUILD_JOBS:-4}
         CARGO_PROFILE_RELEASE_LTO: ${ANTIRION_BUILD_LTO:-thin}

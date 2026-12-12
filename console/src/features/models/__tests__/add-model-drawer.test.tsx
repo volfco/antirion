@@ -80,7 +80,7 @@ describe('Add model › provider’s model ID', () => {
     await userEvent.keyboard('{ArrowDown}{Enter}');
     expect(field).toHaveValue('gpt-4o-mini');
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
-    expect(within(drawer).getByLabelText(/^Name/)).toHaveValue('gpt-4o-mini');
+    expect(within(drawer).getByLabelText(/^Name/)).toHaveValue('openai/gpt-4o-mini');
 
     // Any id the list doesn't have is fine.
     await userEvent.clear(field);
