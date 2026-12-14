@@ -519,7 +519,7 @@ pub async fn start(opts: ServeOptions) -> anyhow::Result<Node> {
         let pepper = generated_pepper.then_some(pepper_bytes.as_slice());
         c.snapshot = Some(SnapshotFile::new(&store_dir, &sealer, pepper)?);
     }
-    let pepper = Pepper::new(1, pepper_bytes);
+    let pepper = Pepper::new_checked(1, pepper_bytes).map_err(|e| anyhow!("auth.key_pepper: {e}"))?;
     let counters = if cluster || static_view.cluster.counters.backend.as_deref() == Some("redis") {
         Some(crate::cluster::counters(&doc, &static_view).await?)
     } else {

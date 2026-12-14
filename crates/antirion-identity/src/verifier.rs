@@ -23,6 +23,9 @@ impl fmt::Debug for Pepper {
     }
 }
 
+/// The shortest pepper accepted for production credentials.
+pub const MIN_PEPPER_LEN: usize = 32;
+
 impl Pepper {
     #[must_use]
     pub fn new(id: u16, key: Vec<u8>) -> Pepper {
@@ -32,9 +35,22 @@ impl Pepper {
         }
     }
 
+    /// A pepper for production use: refuses short keys outright. `new` remains for tests and
+    /// vectors; production construction sites must use this.
+    pub fn new_checked(id: u16, key: Vec<u8>) -> Result<Pepper, PepperTooShort> {
+        if key.len() < MIN_PEPPER_LEN {
+            return Err(PepperTooShort { len: key.len() });
+        }
+        Ok(Self::new(id, key))
+    }
+
     /// The verifier of a full credential string.
     #[must_use]
     pub fn verifier(&self, credential: &str) -> String {
+        debug_assert!(
+            self.keyed.is_some(),
+            "pepper without an HMAC key must never mint verifiers"
+        );
         let mut out = format!("hmac-sha256:{}:", self.id);
         push_hex(&mut out, &self.mac(credential));
         out
@@ -48,12 +64,24 @@ impl Pepper {
         mac.finalize().into_bytes().into()
     }
 
-    /// Compares a presented credential with a stored verifier in constant time.
+    /// Compares a presented credential with a stored verifier in constant time. A pepper
+    /// whose HMAC key failed to initialize verifies nothing (fail closed): the zero MAC it
+    /// would compute must never match a stored verifier.
     #[must_use]
     pub fn verify(&self, credential: &str, stored: &str) -> bool {
+        if self.keyed.is_none() {
+            return false;
+        }
         let computed = self.verifier(credential);
         computed.as_bytes().ct_eq(stored.as_bytes()).into()
     }
+}
+
+/// A production pepper key shorter than [`MIN_PEPPER_LEN`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("key pepper must be at least {MIN_PEPPER_LEN} bytes (got {len})")]
+pub struct PepperTooShort {
+    pub len: usize,
 }
 
 fn push_hex(out: &mut String, bytes: &[u8]) {
@@ -112,6 +140,16 @@ mod tests {
             digest_hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn production_peppers_need_32_bytes() {
+        assert!(Pepper::new_checked(1, vec![0u8; 31]).is_err());
+        assert!(Pepper::new_checked(1, Vec::new()).is_err());
+        let p = Pepper::new_checked(1, vec![3u8; 32]).unwrap();
+        let v = p.verifier("sk-antirion-abc");
+        assert!(p.verify("sk-antirion-abc", &v));
+        assert!(!p.verify("sk-antirion-abd", &v));
     }
 
     #[test]
