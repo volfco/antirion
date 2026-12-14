@@ -258,14 +258,24 @@ impl Capabilities {
             "audio_formats" => Value::from(vec!["wav", "mp3"]),
             "count_tokens_native" => Value::Bool(self.operation("count_tokens")),
             "responses_native" => Value::Bool(self.speaks("openai_responses")),
-            _ => Value::Bool(true),
+            // Flags whose supported-by-default behavior the catch-all used to provide; named
+            // here so the catch-all below can fail closed for genuinely unknown flags.
+            "accepts_max_tokens"
+            | "assistant_prefill"
+            | "document_url_input"
+            | "image_url_input"
+            | "reasoning_budget_ok"
+            | "reasoning_can_disable"
+            | "sampling_params" => Value::Bool(true),
+            _ => Value::Bool(false),
         }
     }
 
-    /// A boolean flag.
+    /// A boolean flag. A malformed (non-boolean) configured value reads as false: a typo'd
+    /// capability must never silently read as "supported".
     #[must_use]
     pub fn flag(&self, name: &str) -> bool {
-        self.get(name).0.as_bool().unwrap_or(true)
+        self.get(name).0.as_bool().unwrap_or(false)
     }
 
     /// The upstream dialects the deployment accepts natively.
@@ -369,6 +379,24 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn flags_fail_closed_on_malformed_values_and_unknown_names() {
+        // Malformed (non-boolean) configured values read as false, never as supported.
+        for bad in [json!("yes"), json!(1), Value::Null] {
+            let caps = Capabilities::resolve(ProviderType::OpenAi, None, Some(&json!({"stream_usage": bad})));
+            assert!(!caps.flag("stream_usage"), "{bad}");
+        }
+        // layer() reads the capabilities object: confirm the harness above really resolved it
+        // by checking an explicit true/false pair.
+        let caps = Capabilities::resolve(ProviderType::OpenAi, None, Some(&json!({"stream_usage": true})));
+        assert!(caps.flag("stream_usage"));
+        // Unknown flag names fail closed; the formerly catch-all flags keep their default.
+        let caps = Capabilities::resolve(ProviderType::OpenAi, None, None);
+        assert!(!caps.flag("no_such_flag"));
+        assert!(caps.flag("image_url_input"));
+        assert!(caps.flag("accepts_max_tokens"));
     }
 
     #[test]
