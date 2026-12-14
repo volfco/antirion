@@ -106,8 +106,54 @@ fn stdio_commands(doc: &Value, errors: &mut Vec<ConfigError>) {
     }
 }
 
+/// A token endpoint carries the client secret and, for token exchange, the caller's JWT:
+/// plain http is refused except on loopback (the schema's URL type already prefers https).
+fn token_url_transport(doc: &Value, errors: &mut Vec<ConfigError>) {
+    for (name, s) in doc
+        .pointer("/mcp/servers")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let Some(url) = s.pointer("/auth/token_url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rest) = url.split_once("://").map(|(scheme, rest)| (scheme, rest)) else {
+            continue;
+        };
+        if !rest.0.eq_ignore_ascii_case("http") {
+            continue;
+        }
+        let authority = rest.1.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, h)| h)
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap_or_default()
+            .split(':')
+            .next()
+            .unwrap_or_default();
+        let loopback = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
+        if !loopback {
+            errors.push(ConfigError::new(
+                &DocPath::root()
+                    .key("mcp")
+                    .key("servers")
+                    .key(name)
+                    .key("auth")
+                    .key("token_url"),
+                DetailCode::InvalidFormat,
+                "a token_url over plain http would expose the client secret and subject token",
+            ));
+        }
+    }
+}
+
 pub(crate) fn check(doc: &Value, errors: &mut Vec<ConfigError>) {
     auth_conflicts(doc, errors);
+    token_url_transport(doc, errors);
     stdio_commands(doc, errors);
     let servers = doc.pointer("/mcp/servers").and_then(Value::as_object);
     for (name, gw) in gateways(doc) {
@@ -177,6 +223,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn plain_http_token_urls_are_refused_except_on_loopback() {
+        let doc = json!({"mcp": {"servers": {
+            "clear": {"auth": {"type": "oauth_client_credentials", "token_url": "http://idp.example/token"}},
+            "loop": {"auth": {"type": "oauth_client_credentials", "token_url": "http://127.0.0.1:8080/token"}},
+            "secure": {"auth": {"type": "token_exchange", "token_url": "https://idp.example/token"}}
+        }}});
+        let mut errors = Vec::new();
+        check(&doc, &mut errors);
+        let paths: Vec<&str> = errors.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["mcp.servers.clear.auth.token_url"], "{paths:?}");
+    }
 
     #[test]
     fn rules() {

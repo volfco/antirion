@@ -25,6 +25,20 @@ const REFRESH_MARGIN: Duration = Duration::from_secs(30);
 const DEFAULT_LIFETIME: u64 = 3600;
 /// The most exchanged tokens kept per server.
 const MAX_EXCHANGED: usize = 10_000;
+/// The longest token lifetime the cache will believe, whatever `expires_in` claims: bounds
+/// the cached expiry arithmetic (an absurd `expires_in` must not overflow `Instant`).
+const MAX_LIFETIME: u64 = 7 * 24 * 3600;
+
+/// Whether `uri` may carry token-endpoint traffic: https anywhere, http only on loopback.
+/// Config validation enforces this too; the fetch re-checks so no compiled configuration can
+/// send a client secret or a subject token in cleartext.
+fn token_transport_ok(uri: &Uri) -> bool {
+    match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => matches!(uri.host(), Some("localhost" | "127.0.0.1" | "::1" | "[::1]")),
+        _ => false,
+    }
+}
 const MAX_ANSWER: usize = 64 << 10;
 const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
@@ -178,6 +192,9 @@ impl UpstreamAuth {
         subject: Option<&str>,
         timeout: Duration,
     ) -> Result<String, UpError> {
+        if !token_transport_ok(&self.token_url) {
+            return Err(UpError::Auth(0));
+        }
         let scope = self.scopes.join(" ");
         let mut pairs: Vec<(&str, &str)> = match &self.grant {
             Grant::ClientCredentials => vec![("grant_type", "client_credentials")],
@@ -239,6 +256,11 @@ impl UpstreamAuth {
             return Err(UpError::Auth(status));
         }
         let answer: Value = serde_json::from_slice(&bytes).map_err(|_| UpError::Auth(status))?;
+        if let Some(tt) = answer.get("token_type").and_then(Value::as_str)
+            && !tt.eq_ignore_ascii_case("bearer")
+        {
+            return Err(UpError::Auth(status));
+        }
         let token = answer
             .get("access_token")
             .and_then(Value::as_str)
@@ -250,8 +272,11 @@ impl UpstreamAuth {
             Some(Value::String(s)) => s.trim().parse().ok(),
             _ => None,
         }
-        .unwrap_or(DEFAULT_LIFETIME);
-        let until = started + Duration::from_secs(lifetime).saturating_sub(REFRESH_MARGIN);
+        .unwrap_or(DEFAULT_LIFETIME)
+        .min(MAX_LIFETIME);
+        let until = started
+            .checked_add(Duration::from_secs(lifetime).saturating_sub(REFRESH_MARGIN))
+            .unwrap_or(started);
         let mut held = self.held.lock();
         if held.len() >= MAX_EXCHANGED {
             let now = Instant::now();
@@ -298,6 +323,18 @@ mod tests {
         assert!(x.resource.is_none() && !x.basic);
         assert_eq!(x.slot(None), Err(UpError::SubjectRequired));
         assert_ne!(x.slot(Some("a")).unwrap(), x.slot(Some("b")).unwrap());
+    }
+
+    #[test]
+    fn token_transport_requires_https_off_loopback() {
+        let ok = |u: &str| token_transport_ok(&u.parse::<Uri>().unwrap());
+        assert!(ok("https://idp.example/token"));
+        assert!(!ok("http://idp.example/token"));
+        assert!(!ok("http://10.0.0.5/token"));
+        assert!(ok("http://127.0.0.1:8080/token"));
+        assert!(ok("http://localhost/token"));
+        assert!(ok("http://[::1]/token"));
+        assert!(!ok("ftp://idp.example/token"));
     }
 
     #[test]
