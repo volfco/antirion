@@ -412,9 +412,13 @@ pub fn claim<'a>(claims: &'a Map<String, Value>, path: &str) -> Option<&'a Value
 }
 
 /// Whether every listed claim matches: equal to the value (or to one of a list of values), or an
-/// array containing it.
+/// array containing it. An empty `wanted` matches nothing: a mapping that lists no claims must
+/// never become a catch-all identity.
 #[must_use]
 pub fn matches(claims: &Map<String, Value>, wanted: &Map<String, Value>) -> bool {
+    if wanted.is_empty() {
+        return false;
+    }
     wanted.iter().all(|(path, want)| {
         let wants: Vec<&Value> = match want {
             Value::Array(list) => list.iter().collect(),
@@ -435,6 +439,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_empty_wanted_matches_nothing() {
+        let claims: Map<String, Value> = serde_json::from_value(json!({"sub": "svc-a"})).unwrap();
+        assert!(!matches(&claims, &Map::new()));
+        let wanted: Map<String, Value> = serde_json::from_value(json!({"sub": "svc-a"})).unwrap();
+        assert!(matches(&claims, &wanted));
+    }
 
     fn enc(v: &Value) -> String {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap())

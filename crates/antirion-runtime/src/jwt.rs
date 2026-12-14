@@ -95,6 +95,13 @@ pub fn compile(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            if claims.is_empty() {
+                errors.push(ConfigError::new(
+                    &at.key("mappings").index(i).key("match").key("claims"),
+                    DetailCode::Required,
+                    "a mapping must match at least one claim",
+                ));
+            }
             mappings.push((claims, key));
         }
         let rules = Rules {
@@ -544,6 +551,52 @@ mod tests {
             ["auth.admin.sso.oidc.corp.issuer", "auth.jwt.svc.jwks_uri"]
         );
         assert!(check_transport(&doc, true).is_empty());
+    }
+
+    fn jwt_key(name: &str) -> HashMap<String, Arc<KeyRt>> {
+        let key = Arc::new(KeyRt {
+            name: name.to_owned(),
+            uid: antirion_core::ResourceUid::random(),
+            organization: "o".into(),
+            team: "t".into(),
+            project: "p".into(),
+            enabled: true,
+            expires_at: None,
+            owner: None,
+            access: crate::identity::Access::default(),
+            tags: Vec::new(),
+            permissions: antirion_identity::KeyPermissions::default(),
+            allowed_request_tags: Vec::new(),
+            end_user_required: false,
+            priority_class: None,
+            client_cert: None,
+        });
+        HashMap::from([(name.to_owned(), key)])
+    }
+
+    #[test]
+    fn a_mapping_without_claims_is_rejected_not_a_catch_all() {
+        // Empty match.claims (missing match, missing claims, or {}) would otherwise match every
+        // token from the issuer and map it to one key.
+        for mappings in [
+            json!([{"key": "svc"}]),
+            json!([{"match": {}, "key": "svc"}]),
+            json!([{"match": {"claims": {}}, "key": "svc"}]),
+        ] {
+            let doc =
+                json!({"auth": {"jwt": {"svc": {"issuer": "https://idp.example", "mappings": mappings}}}});
+            let errors = compile(&doc, &jwt_key("svc")).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.path.to_string().ends_with("mappings[0].match.claims")),
+                "{mappings}: {errors:?}"
+            );
+        }
+        // A mapping with claims compiles.
+        let doc = json!({"auth": {"jwt": {"svc": {"issuer": "https://idp.example",
+            "mappings": [{"match": {"claims": {"sub": "svc-a"}}, "key": "svc"}]}}}});
+        assert!(compile(&doc, &jwt_key("svc")).is_ok());
     }
 
     #[test]
