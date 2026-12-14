@@ -191,11 +191,16 @@ fn calls<'a>(rec: &'a Record, end: &End, e_in: u64) -> Vec<Call<'a>> {
 }
 
 /// The priced cost of a call: (cost, billed, status, price version, components).
+///
+/// `overflow_charge` is the request's reserved USD, handed to the first call whose cost
+/// arithmetic overflows: the true cost is unrepresentable, so the reservation is charged
+/// instead of nothing. It is taken on use, so later calls do not charge it again.
 fn price(
     snap: &Snapshot,
     call: &Call<'_>,
     multiplier: Dec,
     service_tier: Option<&str>,
+    overflow_charge: &mut Option<Nusd>,
 ) -> (
     Option<Nusd>,
     Option<Nusd>,
@@ -248,13 +253,20 @@ fn price(
                 c.components,
             )
         }
-        Err(_) => (
-            None,
-            None,
-            CostStatus::Estimated,
-            Some(p.version()),
-            CostComponents::default(),
-        ),
+        Err(_) => {
+            let charge = overflow_charge.take();
+            tracing::warn!(
+                deployment = %call.attempt.map_or("", |a| a.deployment.as_str()),
+                "cost arithmetic overflowed at settlement; charging the reserved USD"
+            );
+            (
+                charge,
+                charge,
+                CostStatus::Estimated,
+                Some(p.version()),
+                CostComponents::default(),
+            )
+        }
     }
 }
 
@@ -281,7 +293,9 @@ fn charges(r: &Reservation, usage: &Usage, billed: Option<Nusd>) -> Vec<BudgetCh
         .filter_map(|h| {
             let amount = match &h.info.unit {
                 Unit::Usd => billed.map_or(0, |b| b.0),
-                Unit::BudgetTokens(w) => i128::try_from(w.charge(usage).unwrap_or(0)).unwrap_or(i128::MAX),
+                Unit::BudgetTokens(w) => {
+                    i128::try_from(w.charge(usage).unwrap_or(u128::MAX)).unwrap_or(i128::MAX)
+                }
                 _ => return None,
             };
             (amount != 0).then(|| BudgetCharge {
@@ -331,10 +345,16 @@ fn lines(p: &Pending, r: &Reservation, rec: &Record, end: &End, now: UtcMicros) 
     let mut billed_sum: Option<i128> = Some(0);
     let mut components = CostComponents::default();
     let mut statuses: Vec<CostStatus> = Vec::new();
+    let mut overflow_charge = r.usd;
     let mut out = Vec::with_capacity(calls.len());
     for call in &calls {
-        let (cost, billed, status, version, comp) =
-            price(&p.snap, call, f.multiplier, rec.service_tier.as_deref());
+        let (cost, billed, status, version, comp) = price(
+            &p.snap,
+            call,
+            f.multiplier,
+            rec.service_tier.as_deref(),
+            &mut overflow_charge,
+        );
         total = total.plus(&call.usage);
         billed_sum = billed_sum.and_then(|s| billed.map(|b| s.saturating_add(b.0)));
         components = add(components, &comp);

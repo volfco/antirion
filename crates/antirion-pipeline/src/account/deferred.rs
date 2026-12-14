@@ -12,6 +12,7 @@ use antirion_limits::ledger::{LedgerLine, LineStatus, Purpose, Reserved, UsageSo
 use antirion_limits::level::Level;
 use antirion_limits::money::{Dec, Nusd};
 use antirion_limits::usage::{Units, Usage};
+use antirion_limits::weights::Incurred;
 use antirion_providers::DeploymentRt;
 use antirion_runtime::{Runtime, Snapshot};
 use serde_json::{Value, json};
@@ -127,23 +128,39 @@ pub(crate) async fn settle_deferred(
         ..Units::default()
     };
     let priced = price_of(snap, dep).map(|p| {
-        (
-            cost::cost(
-                &p.for_call(antirion_limits::price::CallTerms {
-                    service_tier: None,
-                    batch: call.batch,
-                }),
-                &call.usage,
-                &units,
-                None,
+        let terms = antirion_limits::price::CallTerms {
+            service_tier: None,
+            batch: call.batch,
+        };
+        let priced_call = p.for_call(terms);
+        let exact = cost::cost(&priced_call, &call.usage, &units, None, d.facts.multiplier);
+        // The exact cost overflowed: charge the worst case at the reported usage (every class
+        // at its largest rate) rather than nothing. If even that overflows, the usage itself is
+        // beyond representable money; charge the ceiling.
+        let bound = exact.as_ref().err().map(|_| {
+            let all = Incurred::new(true, true, true, true, true, true);
+            cost::worst_case(
+                &priced_call,
+                call.usage.input,
+                call.usage.output,
+                &all,
+                &cost::FixedUnits::default(),
                 d.facts.multiplier,
-            ),
-            p.version(),
-        )
+            )
+            .map_or(Nusd(i128::MAX), Nusd::from_units)
+        });
+        (exact, bound, p.version())
     });
     let (cost, billed, cost_status, version) = match priced {
-        Some((Ok(c), v)) => (Some(c.total), Some(c.billed), c.status, Some(v)),
-        Some((Err(_), v)) => (None, None, CostStatus::Estimated, Some(v)),
+        Some((Ok(c), _, v)) => (Some(c.total), Some(c.billed), c.status, Some(v)),
+        Some((Err(_), Some(charge), v)) => {
+            tracing::warn!(
+                deployment = %dep.name,
+                "cost arithmetic overflowed at deferred settlement; charging the worst-case bound"
+            );
+            (Some(charge), Some(charge), CostStatus::Estimated, Some(v))
+        }
+        Some((Err(_), None, v)) => (None, None, CostStatus::Estimated, Some(v)),
         None => (Some(Nusd::ZERO), Some(Nusd::ZERO), CostStatus::Unpriced, None),
     };
     let f = &d.facts;

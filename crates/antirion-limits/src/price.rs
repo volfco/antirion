@@ -264,7 +264,7 @@ impl Price {
             let above = tobj
                 .get("above_input_tokens")
                 .and_then(Value::as_u64)
-                .unwrap_or(0);
+                .ok_or_else(|| PriceError::Shape(format!("tiers[{i}].above_input_tokens")))?;
             tiers.push(Tier {
                 above_input_tokens: above,
                 rates: parse_rates(tobj, &format!("tiers[{i}]."))?,
@@ -452,6 +452,23 @@ mod tests {
         assert_eq!(r.resolve(Rate::PerPage), (Dec::ZERO, true));
         assert_eq!(r.per_image.get("1024x1024/hd"), Some(&d("0.08")));
         assert!(Price::parse(&json!({"input": "x"})).is_err());
+    }
+
+    #[test]
+    fn a_tier_without_a_threshold_is_rejected_not_zero() {
+        // A missing/invalid threshold must not silently become 0 (the top tier for every call).
+        assert!(Price::parse(&json!({"input": "1", "tiers": [{"input": "2"}]})).is_err());
+        assert!(
+            Price::parse(&json!({"input": "1", "tiers": [{"above_input_tokens": -1, "input": "2"}]}))
+                .is_err()
+        );
+        assert!(
+            Price::parse(&json!({"input": "1", "tiers": [{"above_input_tokens": 1.5, "input": "2"}]}))
+                .is_err()
+        );
+        assert!(
+            Price::parse(&json!({"input": "1", "tiers": [{"above_input_tokens": 5, "input": "2"}]})).is_ok()
+        );
     }
 
     #[test]

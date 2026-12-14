@@ -133,44 +133,33 @@ fn nusd(atto: u128) -> Result<Nusd, CostOverflow> {
 }
 
 fn unit_atto(rates: &Rates, units: &Units, per_call: Option<Dec>) -> Result<(u128, bool), CostOverflow> {
-    let rate = |r: Rate| rates.get(r).unwrap_or(Dec::ZERO).0;
-    let mut atto = mul(
-        mul(u128::from(units.requests), rate(Rate::PerRequest))?,
-        ATTO_PER_PICO,
-    )?;
-    atto = add(atto, mul(per_call.unwrap_or(Dec::ZERO).0, ATTO_PER_PICO)?)?;
+    // A missing rate prices its quantity at 0, but the cost is then an estimate, never exact:
+    // silence here would report a partial price as exact.
     let mut approximate = false;
+    let rate = |r: Rate, quantity: u128| match rates.get(r) {
+        Some(d) => (d.0, false),
+        None => (0, quantity > 0),
+    };
+    let (per_request, miss) = rate(Rate::PerRequest, u128::from(units.requests));
+    approximate |= miss;
+    let mut atto = mul(mul(u128::from(units.requests), per_request)?, ATTO_PER_PICO)?;
+    atto = add(atto, mul(per_call.unwrap_or(Dec::ZERO).0, ATTO_PER_PICO)?)?;
     for (key, n) in &units.images {
         match rates.per_image.get(key) {
             Some(p) => atto = add(atto, mul(mul(u128::from(*n), p.0)?, ATTO_PER_PICO)?)?,
             None => approximate |= *n > 0,
         }
     }
-    atto = add(
-        atto,
-        mul(
-            mul(u128::from(units.audio_ms_in), rate(Rate::PerAudioSecondIn))?,
-            1_000,
-        )?,
-    )?;
-    atto = add(
-        atto,
-        mul(
-            mul(u128::from(units.characters_in), rate(Rate::Per1kCharactersIn))?,
-            1_000,
-        )?,
-    )?;
-    atto = add(
-        atto,
-        mul(mul(u128::from(units.pages), rate(Rate::PerPage))?, ATTO_PER_PICO)?,
-    )?;
-    atto = add(
-        atto,
-        mul(
-            mul(u128::from(units.web_searches), rate(Rate::PerWebSearch))?,
-            ATTO_PER_PICO,
-        )?,
-    )?;
+    for (r, quantity, scale) in [
+        (Rate::PerAudioSecondIn, u128::from(units.audio_ms_in), 1_000u128),
+        (Rate::Per1kCharactersIn, u128::from(units.characters_in), 1_000),
+        (Rate::PerPage, u128::from(units.pages), ATTO_PER_PICO),
+        (Rate::PerWebSearch, u128::from(units.web_searches), ATTO_PER_PICO),
+    ] {
+        let (value, miss) = rate(r, quantity);
+        approximate |= miss;
+        atto = add(atto, mul(mul(quantity, value)?, scale)?)?;
+    }
     Ok((atto, approximate))
 }
 
@@ -330,6 +319,44 @@ mod tests {
         assert_eq!(c2.billed.to_usd_string(), "0.002");
         assert_eq!(c2.status, CostStatus::Approximate);
         assert_eq!(calls(&p2, &Usage::default()).billed, Nusd::ZERO);
+    }
+
+    #[test]
+    fn a_missing_unit_rate_makes_the_cost_approximate_never_exact() {
+        // No per-request rate, one request: priced 0 for that component, but not exact.
+        let p = price(json!({"input": "1", "output": "2"}));
+        let units = Units {
+            requests: 1,
+            ..Units::default()
+        };
+        let c = cost(&p, &Usage::default(), &units, None, Dec::ONE).unwrap();
+        assert_eq!(c.status, CostStatus::Approximate);
+        assert_eq!(c.billed, Nusd::ZERO);
+        // Zero quantity with a missing rate stays exact.
+        let c = calls(&p, &Usage::default());
+        assert_eq!(c.status, CostStatus::Exact);
+        // A priced per-request rate is exact again.
+        let p2 = price(json!({"input": "1", "output": "2", "per_request": "0.02"}));
+        let c2 = cost(&p2, &Usage::default(), &units, None, Dec::ONE).unwrap();
+        assert_eq!(c2.status, CostStatus::Exact);
+        assert_eq!(c2.billed.to_usd_string(), "0.02");
+        // Missing web-search rate with searches: approximate.
+        let units = Units {
+            web_searches: 3,
+            ..Units::default()
+        };
+        let c3 = cost(&p, &Usage::default(), &units, None, Dec::ONE).unwrap();
+        assert_eq!(c3.status, CostStatus::Approximate);
+    }
+
+    #[test]
+    fn overflow_is_an_error_not_a_silent_zero() {
+        let p = price(json!({"input": "1000000000000", "output": "0"}));
+        let u = Usage {
+            input: u64::MAX,
+            ..Usage::default()
+        };
+        assert!(cost(&p, &u, &Units::default(), None, Dec::ONE).is_err());
     }
 
     #[test]
