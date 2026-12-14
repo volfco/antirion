@@ -320,7 +320,9 @@ impl AdminPrincipal {
     #[must_use]
     pub fn allows_owned(&self, permission: &str, chain: &[Scope], owner: Option<&str>) -> bool {
         let owned = owner.is_some() && owner == self.user.as_deref();
-        if self.read_only && !reads(permission) {
+        // Content is not an ordinary read: a read-only credential never sees prompts or responses,
+        // even when a binding grants `logs:read_content`.
+        if self.read_only && (permission == "logs:read_content" || !reads(permission)) {
             return false;
         }
         self.bindings.iter().any(|b| {
@@ -391,10 +393,26 @@ mod tests {
         let mut p = principal(Role::GatewayAdmin, Scope::Gateway);
         p.read_only = true;
         assert!(p.allows("keys:read", &[Scope::Gateway]));
-        assert!(p.allows("logs:read_content", &[Scope::Gateway]));
+        assert!(!p.allows("logs:read_content", &[Scope::Gateway]));
         assert!(!p.allows("keys:update", &[Scope::Gateway]));
         assert!(!p.is_gateway_admin());
         assert!(!p.may_grant(&Role::Viewer, &[Scope::Gateway]));
+    }
+
+    #[test]
+    fn a_read_only_principal_never_reads_log_content() {
+        let content = Role::Custom(Arc::new(CustomRole {
+            name: "content".into(),
+            permissions: vec!["logs:read".into(), "logs:read_content".into()],
+            bindable_at: vec!["gateway".into()],
+            description: None,
+        }));
+        let mut p = principal(content, Scope::Gateway);
+        assert!(p.allows("logs:read_content", &[Scope::Gateway]));
+        p.read_only = true;
+        assert!(p.allows("logs:read", &[Scope::Gateway]));
+        assert!(!p.allows("logs:read_content", &[Scope::Gateway]));
+        assert!(!p.allows_owned("logs:read_content", &[Scope::Gateway], None));
     }
 
     #[test]

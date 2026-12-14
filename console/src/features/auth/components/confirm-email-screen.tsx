@@ -30,7 +30,12 @@ const PRIMARY = cn(buttonClass('primary'), 'h-10 w-full text-base');
  */
 export function ConfirmEmailScreen() {
   const params = useSearchParams();
-  const token = params.get('token') ?? '';
+  const fromUrl = params.get('token') ?? '';
+  // The token is held here, not re-read from the URL: once the confirm call has consumed it, the
+  // address bar is scrubbed, and this screen keeps showing the outcome from the held value.
+  const held = useRef<string | null>(null);
+  if (held.current === null) held.current = fromUrl;
+  const token = held.current;
   const status = useSession((s) => s.status);
   const me = useSession((s) => s.me);
   const load = useSession((s) => s.load);
@@ -46,13 +51,23 @@ export function ConfirmEmailScreen() {
   useEffect(() => {
     if (!token || !user || sent.current) return;
     sent.current = true;
+    const scrub = () => {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('token');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    };
     authApi.confirmEmail(token).then(
       (updated) => {
         adopt(updated);
         setResult({ kind: 'done', email: updated.user?.email ?? '' });
+        scrub();
       },
       (e: unknown) => {
-        if (e instanceof ApiError && e.code === 'invalid_parameter') setResult({ kind: 'dead' });
+        // Only a consumed token is scrubbed; a transient failure keeps the link reloadable.
+        if (e instanceof ApiError && e.code === 'invalid_parameter') {
+          setResult({ kind: 'dead' });
+          scrub();
+        }
         else
           setResult({
             kind: 'failed',

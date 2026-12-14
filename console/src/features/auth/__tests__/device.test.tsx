@@ -41,7 +41,13 @@ describe('sign-in from a terminal', () => {
       'antirion auth login --admin-url https://gw.acme.test',
     );
     expect(loginCommand('https://gw.acme.test', 'acme', true)).toBe(
-      'antirion auth login --admin-url https://gw.acme.test --sso --organization acme',
+      "antirion auth login --admin-url https://gw.acme.test --sso --organization 'acme'",
+    );
+  });
+
+  it('shell-quotes a hostile organization', () => {
+    expect(loginCommand('https://gw.acme.test', "a'b; rm -rf ~", false)).toBe(
+      "antirion auth login --admin-url https://gw.acme.test --organization 'a'\\''b; rm -rf ~'",
     );
   });
 
@@ -49,7 +55,7 @@ describe('sign-in from a terminal', () => {
     useLogin.setState({ organization: 'acme', options: null });
     render(<CliStep />);
     expect(screen.getByRole('heading', { name: 'Sign in from a terminal' })).toBeInTheDocument();
-    expect(screen.getByText(/antirion auth login --admin-url .* --organization acme/)).toBeInTheDocument();
+    expect(screen.getByText(/antirion auth login --admin-url .* --organization 'acme'/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy the command' })).toBeInTheDocument();
     expect(screen.getByText(/\/device$/)).toBeInTheDocument();
   });

@@ -326,6 +326,39 @@ fn binding_pairs(spec: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Whether a human user other than `name` holds `wanted` (already trimmed and lowercased) as its
+/// email, compared exactly as `user_by_email` compares: stored addresses lowercased, the sought
+/// one trimmed and lowercased, service accounts invisible.
+pub(crate) fn email_taken(
+    users: &std::collections::HashMap<String, antirion_runtime::identity::UserRt>,
+    name: &str,
+    wanted: &str,
+) -> bool {
+    users
+        .iter()
+        .any(|(n, u)| n != name && u.human && u.email.as_deref().is_some_and(|e| e.to_lowercase() == wanted))
+}
+
+/// One address belongs to one human user: login, reset and SSO all resolve an email to the first
+/// matching user, so a second human user with the same address would shadow the first. A service
+/// account's email is never resolved to, so it is not held to the rule.
+fn users_email_guard(call: &Call, name: &str, spec: &Value) -> Result<(), AdminError> {
+    if spec.get("kind").and_then(Value::as_str) == Some("service") {
+        return Ok(());
+    }
+    let Some(email) = spec.get("email").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let wanted = email.trim().to_lowercase();
+    if wanted.is_empty() || !email_taken(&call.snap.identity.users, name, &wanted) {
+        return Ok(());
+    }
+    Err(
+        AdminError::conflict("already_exists", "A user with this email exists.", Vec::new())
+            .with_resource(format!("users/{name}")),
+    )
+}
+
 /// A user spec carries its role bindings, so the generic collection writes must apply the same
 /// grant rules as the dedicated role-bindings handlers: the role must be bindable at the scope,
 /// the caller must be able to grant it there, and nobody binds roles to themselves. Bindings
@@ -506,6 +539,7 @@ async fn create(call: &Call, c: &'static CollectionDef) -> Result<Response, Admi
     }
     if c.name == "users" {
         users_bindings_guard(call, &name, None, &spec)?;
+        users_email_guard(call, &name, &spec)?;
     }
     let exists = call.snap.config.resource(c, &name).is_some()
         || (matches!(c.name, "organizations" | "teams" | "projects") && name == DEFAULT_TENANT);
@@ -556,6 +590,7 @@ async fn put(call: &Call, c: &'static CollectionDef, name: &str) -> Result<Respo
             }
             if c.name == "users" {
                 users_bindings_guard(call, name, Some(old), &spec)?;
+                users_email_guard(call, name, &spec)?;
             }
             write_and_render(call, c, name, spec, Verb::Update, None).await
         }
@@ -571,6 +606,7 @@ async fn put(call: &Call, c: &'static CollectionDef, name: &str) -> Result<Respo
             }
             if c.name == "users" {
                 users_bindings_guard(call, name, None, &spec)?;
+                users_email_guard(call, name, &spec)?;
             }
             let credential = new_credential(call, c, &spec, None)?;
             write_and_render(call, c, name, spec, Verb::Create, credential).await
@@ -628,6 +664,7 @@ async fn patch(call: &Call, c: &'static CollectionDef, name: &str) -> Result<Res
     }
     if c.name == "users" {
         users_bindings_guard(call, name, Some(old), &spec)?;
+        users_email_guard(call, name, &spec)?;
     }
     write_and_render(call, c, name, spec, Verb::Update, None).await
 }
@@ -725,6 +762,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_email_belongs_to_one_human_user() {
+        use antirion_runtime::identity::UserRt;
+        use std::collections::HashMap;
+        let user = |email: &str, human: bool| UserRt {
+            email: Some(email.to_owned()),
+            human,
+            ..UserRt::default()
+        };
+        let users: HashMap<String, UserRt> = [
+            ("ada".to_owned(), user("Ada@Example.test", true)),
+            ("svc".to_owned(), user("svc@example.test", false)),
+        ]
+        .into_iter()
+        .collect();
+        assert!(email_taken(&users, "bob", "ada@example.test"));
+        assert!(!email_taken(&users, "ada", "ada@example.test"), "its own address");
+        assert!(
+            !email_taken(&users, "bob", "svc@example.test"),
+            "service accounts do not resolve"
+        );
+        assert!(!email_taken(&users, "bob", "other@example.test"));
+    }
 
     #[test]
     fn representation_shape() {

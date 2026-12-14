@@ -18,6 +18,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { api } from '@/lib/api/client';
 import type { LogRecord } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
+import { safeHref } from '@/lib/safe-url';
 import {
   capitalize,
   formatCount,
@@ -444,7 +445,7 @@ export function LogDrawer({
       ? requestMessages(storedBody(r.content?.request)?.body).length +
         responseView(storedBody(r.content?.response)?.body).messages.length
       : 0;
-  const trace = r ? traceLink(traceViewer, r) : null;
+  const trace = r ? safeHref(traceLink(traceViewer, r)) : null;
 
   return (
     <Drawer

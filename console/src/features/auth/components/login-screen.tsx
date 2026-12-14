@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import { PreferencesApplier } from '@/components/layout/preferences-applier';
 import { Spinner } from '@/components/ui/button';
@@ -103,6 +103,7 @@ export function LoginScreen({ entry }: { entry?: 'reset' | 'invitation' } = {}) 
   const setOrganization = useLogin((s) => s.setOrganization);
   const go = useLogin((s) => s.go);
   const [checked, setChecked] = useState(false);
+  const consumed = useRef(false);
 
   useEffect(() => {
     let org = params.get('organization') ?? '';
@@ -117,10 +118,21 @@ export function LoginScreen({ entry }: { entry?: 'reset' | 'invitation' } = {}) 
     void loadOptions(org || undefined);
     const token = entry ? params.get('token') : params.get('reset_token');
     // The flow starts over on every visit: a finished sign-in left before a sign-out must not redirect.
-    if (entry || token) {
-      const purpose = entry === 'invitation' ? 'invitation' : 'reset';
-      go({ kind: 'reset', token: token ?? '', purpose, link: token ? 'checking' : 'missing' });
-    } else go({ kind: 'start' });
+    // A token is consumed once, into the store; scrubbing it from the URL keeps a single-use secret
+    // out of the address bar, history and any referrer after this first read.
+    if (!consumed.current) {
+      if (entry || token) {
+        const purpose = entry === 'invitation' ? 'invitation' : 'reset';
+        go({ kind: 'reset', token: token ?? '', purpose, link: token ? 'checking' : 'missing' });
+        if (token) {
+          consumed.current = true;
+          const url = new URL(window.location.href);
+          url.searchParams.delete('token');
+          url.searchParams.delete('reset_token');
+          window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+        }
+      } else go({ kind: 'start' });
+    }
     void loadSession().finally(() => setChecked(true));
   }, [params, setOrganization, loadOptions, loadSession, go, entry]);
 

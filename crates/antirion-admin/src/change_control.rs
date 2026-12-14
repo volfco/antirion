@@ -70,6 +70,23 @@ pub(crate) fn governed(before: &Value, after: &Value) -> bool {
         .into_iter()
         .flatten()
         .collect();
+    // A malformed rule governs everything: skipping it would let a write past a protection the
+    // operator meant to set, so fail closed (an entry that is not an object, or has no string
+    // `path`, and a `resources` list whose entries are all malformed while the raw list is not).
+    if paths
+        .iter()
+        .any(|p| p.get("path").and_then(Value::as_str).is_none())
+    {
+        return true;
+    }
+    if resources.is_empty()
+        && cc
+            .get("resources")
+            .and_then(Value::as_array)
+            .is_some_and(|raw| !raw.is_empty())
+    {
+        return true;
+    }
     if resources.is_empty() && paths.is_empty() {
         return false;
     }
@@ -386,6 +403,18 @@ mod tests {
         long["observability"] = json!({"request_logs": {"sinks": {"store": {"retention": "120d"}}}});
         assert!(governed(&rules, &long));
         assert!(!governed(&json!({}), &route));
+        // Malformed rules fail closed; an empty rule set does not govern.
+        let mut bad_path = rules.clone();
+        bad_path["governance"]["change_control"]["protected_paths"] = json!([{"above": "90d"}]);
+        assert!(governed(&bad_path, &bad_path));
+        bad_path["governance"]["change_control"]["protected_paths"] = json!(["observability"]);
+        assert!(governed(&bad_path, &model));
+        let mut bad_resources = rules.clone();
+        bad_resources["governance"]["change_control"]["resources"] = json!([42]);
+        bad_resources["governance"]["change_control"]["protected_paths"] = json!([]);
+        assert!(governed(&bad_resources, &model));
+        let empty = json!({"governance": {"change_control": {"resources": [], "protected_paths": []}}});
+        assert!(!governed(&empty, &route));
         assert!(covers("settings", &Target::Setting("routing")));
         assert!(covers("mcp", &Target::Resource("mcp/servers", "s".into())));
     }

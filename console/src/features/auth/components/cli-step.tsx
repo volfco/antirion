@@ -20,11 +20,20 @@ function useOrigin(): string {
   );
 }
 
+/**
+ * A value quoted for a POSIX shell: single-quoted, with embedded single quotes closed, escaped
+ * and reopened (`'\''`). The organization is typed on the sign-in page and interpolated into a
+ * command the user pastes into a terminal, so it must not break out of its argument.
+ */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 /** `antirion auth login` for this gateway, with the organization chosen on the sign-in page. */
 export function loginCommand(origin: string, organization: string, sso: boolean): string {
   const parts = ['antirion auth login', `--admin-url ${origin}`];
   if (sso) parts.push('--sso');
-  if (organization) parts.push(`--organization ${organization}`);
+  if (organization) parts.push(`--organization ${shellQuote(organization)}`);
   return parts.join(' ');
 }
 

@@ -595,8 +595,12 @@ async fn accept_invitation(
     }
 }
 
-/// Creates or updates the user with the bindings its sign-in mapped to.
+/// Creates or updates the user with the bindings its sign-in mapped to. An address another human
+/// user already holds is refused: resolving it later must not reach this account instead.
 async fn provision(rt: &Runtime, user: &str, email: &str, bindings: Vec<Value>) -> Result<(), AdminError> {
+    if rt.user_by_email(email).is_some_and(|other| other != user) {
+        return Err(refused("A user with this email exists."));
+    }
     let result = rt
         .mutate(|state| {
             let mut doc = state.doc.clone();
@@ -606,6 +610,17 @@ async fn provision(rt: &Runtime, user: &str, email: &str, bindings: Vec<Value>) 
             let Some(Value::Object(users)) = users else {
                 return Err(());
             };
+            let wanted = email.trim().to_lowercase();
+            let taken = users.iter().any(|(n, e)| {
+                n != user
+                    && e.get("kind").and_then(Value::as_str) != Some("service")
+                    && e.get("email")
+                        .and_then(Value::as_str)
+                        .is_some_and(|held| held.to_lowercase() == wanted)
+            });
+            if taken {
+                return Err(());
+            }
             let entry = users.entry(user.to_owned()).or_insert_with(|| json!({}));
             if let Some(o) = entry.as_object_mut() {
                 o.insert("email".into(), Value::from(email));

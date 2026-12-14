@@ -147,6 +147,18 @@ fn fields(m: &Map<String, Value>) -> Result<Fields, ScimError> {
     })
 }
 
+/// One address belongs to one human user (see resources::users_email_guard).
+fn email_conflict(s: &Scim, user: &str, email: &str) -> Option<ScimError> {
+    let snap = s.rt.gens.load();
+    crate::resources::email_taken(&snap.identity.users, user, &email.trim().to_lowercase()).then(|| {
+        ScimError::new(
+            StatusCode::CONFLICT,
+            Some("uniqueness"),
+            "A user with this email exists.",
+        )
+    })
+}
+
 fn config_entry(f: &Fields, bindings: Vec<Value>) -> Value {
     let mut e = Map::new();
     e.insert("kind".into(), json!("human"));
@@ -195,6 +207,11 @@ pub(crate) async fn collection(s: &Scim) -> Result<Response, ScimError> {
                     "A user with this userName exists.",
                 ));
             }
+            if let Some(email) = &f.email
+                && let Some(e) = email_conflict(s, &f.user_name, email)
+            {
+                return Err(e);
+            }
             crate::users_cap::check_scim(&s.rt, f.active).await?;
             let now = s.now();
             let st = Stored {
@@ -235,6 +252,11 @@ pub(crate) async fn one(s: &Scim, id: &str) -> Result<Response, ScimError> {
                     Some("mutability"),
                     "userName cannot change.",
                 ));
+            }
+            if let Some(email) = &f.email
+                && let Some(e) = email_conflict(s, &st.user, email)
+            {
+                return Err(e);
             }
             let current = entry(s, &st.user).unwrap_or_else(|| json!({}));
             if f.active && current.get("enabled") == Some(&Value::Bool(false)) {
@@ -289,7 +311,11 @@ pub(crate) async fn one(s: &Scim, id: &str) -> Result<Response, ScimError> {
                                 .map(str::to_owned)
                                 .or_else(|| v.as_array()?.first()?.get("value")?.as_str().map(str::to_owned))
                             {
-                                e["email"] = json!(email.to_ascii_lowercase());
+                                let wanted = email.to_ascii_lowercase();
+                                if let Some(err) = email_conflict(s, &st.user, &wanted) {
+                                    return Err(err);
+                                }
+                                e["email"] = json!(wanted);
                             }
                         }
                         _ => {}

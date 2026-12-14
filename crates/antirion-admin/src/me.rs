@@ -103,6 +103,18 @@ pub(crate) async fn patch(call: &Call) -> Result<Response, AdminError> {
     };
     let local = call.rt.has_password(&user).await.map_err(AdminError::identity)?;
     let mut direct_email = confirmed;
+    // One address belongs to one human user (see resources::users_email_guard).
+    let email_conflict = |addr: &str| {
+        crate::resources::email_taken(&call.snap.identity.users, &user, &addr.trim().to_lowercase())
+    };
+    if email.as_deref().is_some_and(|e| email_conflict(e))
+        || direct_email.as_deref().is_some_and(|e| email_conflict(e))
+    {
+        return Err(
+            AdminError::conflict("already_exists", "A user with this email exists.", Vec::new())
+                .with_resource(format!("users/{user}")),
+        );
+    }
     if let Some(e) = &email {
         if local {
             if !call.rt.resets_enabled() {

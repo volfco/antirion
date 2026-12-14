@@ -13,6 +13,7 @@ import { MenuButton } from '@/components/ui/menu';
 import { CopyLinkButton } from '@/components/ui/misc';
 import { Dialog } from '@/components/ui/overlay';
 import { EmptyState, ErrorState, LoadError, LoadingRows, isUnavailable } from '@/components/ui/states';
+import { safeHref } from '@/lib/safe-url';
 import { loadFailure } from '@/lib/slot';
 import type { OperationId } from '@/lib/api/operations';
 import type { Alert } from '@/lib/api/types';
@@ -231,6 +232,7 @@ function RuleFacts({ alert, now }: { alert: Alert; now: number }) {
   const show = useAlertEditors((s) => s.show);
   const rule = rules?.find((r) => r.name === alert.rule);
   const stats = history ? ruleStats(history, alert.rule, now) : null;
+  const runbook = safeHref(alert.runbook_url);
   return (
     <Section
       title="Rule, last 30 days"
@@ -268,9 +270,9 @@ function RuleFacts({ alert, now }: { alert: Alert; now: number }) {
           </dd>
         </div>
       </dl>
-      {alert.runbook_url ? (
+      {runbook ? (
         <a
-          href={alert.runbook_url}
+          href={runbook}
           rel="noreferrer"
           target="_blank"
           className="mt-3 flex items-center gap-2 rounded-control border border-line bg-sunken px-3 py-2 text-ui text-fg hover:border-line-strong"

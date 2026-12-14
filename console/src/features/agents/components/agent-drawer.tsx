@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icon';
 import { CopyButton, CopyLinkButton } from '@/components/ui/misc';
 import { CancelButton, Drawer } from '@/components/ui/overlay';
 import { InlineError } from '@/components/ui/states';
+import { safeHref } from '@/lib/safe-url';
 import { serverFieldErrors, type FieldErrors } from '@/lib/validation';
 import { useShell } from '@/stores/shell';
 import { notify } from '@/stores/ui';
@@ -46,6 +47,7 @@ function AgentView({ agent }: { agent: AgentResource }) {
   const address = dataPlaneAddress(base, `/a2a/${agent.name}`);
   const headers = Object.keys(s.headers ?? {});
   const identity = Object.keys(s.identity_headers ?? {});
+  const cardHref = safeHref(s.card_url);
   return (
     <div className="flex flex-col gap-6">
       <Section title="Address" aside="Clients call the agent here">
@@ -66,15 +68,12 @@ function AgentView({ agent }: { agent: AgentResource }) {
           items={[
             {
               label: 'Agent card',
-              value: (
-                <a
-                  href={s.card_url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="text-accent hover:underline"
-                >
+              value: cardHref ? (
+                <a href={cardHref} target="_blank" rel="noreferrer noopener" className="text-accent hover:underline">
                   {s.card_url}
                 </a>
+              ) : (
+                s.card_url
               ),
             },
             { label: 'Calls go to', mono: Boolean(s.url), value: s.url ?? 'The address in its card' },
@@ -194,10 +193,10 @@ export function AgentDrawer({
               : undefined
         }
         headerActions={
-          agent && !creating ? (
+          agent && !creating && safeHref(agent.spec.card_url) ? (
             <>
               <a
-                href={agent.spec.card_url}
+                href={safeHref(agent.spec.card_url) ?? undefined}
                 target="_blank"
                 rel="noreferrer noopener"
                 className={buttonClass('secondary', 'sm')}

@@ -517,15 +517,21 @@ pub(crate) async fn one(call: &Call, segment: &str) -> Result<Response, AdminErr
     Ok(call.json(StatusCode::OK, &shown(&body)))
 }
 
+/// The permission an action request needs when no danger route names a narrower set. One name per
+/// permission: `cache_flush_all` runs the cache flush endpoint, which requires `cache:admin`.
+fn action_permission(action: &str) -> &'static str {
+    match action {
+        "cache_flush_all" => "cache:admin",
+        "budget_reset" => "budgets:adjust",
+        "audit_sink_delete" | "secrets_rotate" => "security:write",
+        _ => "config:apply",
+    }
+}
+
 /// The write permissions applying the request needs.
 fn needed(call: &Call, body: &Value) -> Result<Vec<(String, Vec<Scope>)>, AdminError> {
     if let Some(action) = body.get("_action").and_then(Value::as_str) {
-        let p = match action {
-            "cache_flush_all" => "cache:write",
-            "budget_reset" => "budgets:adjust",
-            "audit_sink_delete" | "secrets_rotate" => "security:write",
-            _ => "config:apply",
-        };
+        let p = action_permission(action);
         if let Some(needed) = crate::danger_routes::needed(action, body) {
             return Ok(needed);
         }
@@ -656,4 +662,27 @@ async fn apply(call: &Call, row: PendingRequest, mut body: Value) -> Result<Resp
     event(call, "change_request.applied", &body);
     let resp = call.json(StatusCode::OK, &shown(&body));
     Ok(call.mutated(resp, committed.generation).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_permissions_are_catalogue_permissions() {
+        assert_eq!(action_permission("cache_flush_all"), "cache:admin");
+        for action in [
+            "cache_flush_all",
+            "budget_reset",
+            "audit_sink_delete",
+            "secrets_rotate",
+            "other",
+        ] {
+            assert!(
+                antirion_identity::rbac::CATALOGUE.contains(&action_permission(action)),
+                "{}",
+                action_permission(action)
+            );
+        }
+    }
 }
