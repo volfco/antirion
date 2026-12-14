@@ -61,13 +61,25 @@ pub fn compile(
                 .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
                 .unwrap_or_default()
         };
+        // The configured list wins verbatim. Without one, the asymmetric defaults apply, plus
+        // HS* when this provider carries an HMAC secret (the historical default pairing).
+        let hmac_present = p
+            .get("hmac_secret")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
         let algorithms = match p.get("algorithms").and_then(Value::as_array) {
             Some(list) => list
                 .iter()
                 .filter_map(Value::as_str)
                 .filter_map(Alg::parse)
                 .collect(),
-            None => Alg::DEFAULT.to_vec(),
+            None => {
+                let mut all = Alg::DEFAULT.to_vec();
+                if hmac_present {
+                    all.extend([Alg::Hs256, Alg::Hs384, Alg::Hs512]);
+                }
+                all
+            }
         };
         let mut mappings = Vec::new();
         for (i, m) in p
@@ -104,6 +116,14 @@ pub fn compile(
             }
             mappings.push((claims, key));
         }
+        let hmac_secret = p.get("hmac_secret").and_then(Value::as_str).map(str::to_owned);
+        if hmac_secret.as_deref() == Some("") {
+            errors.push(ConfigError::new(
+                &at.key("hmac_secret"),
+                DetailCode::InvalidFormat,
+                "must not be empty",
+            ));
+        }
         let rules = Rules {
             issuer: p
                 .get("issuer")
@@ -112,10 +132,7 @@ pub fn compile(
                 .to_owned(),
             audiences: str_list("audiences"),
             algorithms,
-            hmac_secret: p
-                .get("hmac_secret")
-                .and_then(Value::as_str)
-                .map(|s| s.as_bytes().to_vec()),
+            hmac_secret: hmac_secret.map(|s| s.into_bytes()),
             clock_skew: i64::try_from(dur(p.get("clock_skew"), Duration::from_secs(60)).as_secs())
                 .unwrap_or(60),
             max_lifetime: p

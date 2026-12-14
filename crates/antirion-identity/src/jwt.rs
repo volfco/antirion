@@ -300,15 +300,16 @@ fn asymmetric_ok(alg: Alg, key: &Jwk, input: &[u8], sig: &[u8]) -> bool {
     }
 }
 
-/// The token's algorithm, when the rules accept it: only `HS*` with an HMAC secret, else only the
-/// listed asymmetric algorithms.
+/// The token's algorithm, when the rules accept it: it must be listed, and `HS*` only with a
+/// non-empty HMAC secret (else only the listed asymmetric algorithms). An empty secret is a
+/// publicly known key, so it counts as no secret at all.
 pub fn check_alg(t: &Unverified, rules: &Rules) -> Result<Alg, Failure> {
     let alg = t.alg.ok_or(Failure::Algorithm)?;
-    let allowed = if rules.hmac_secret.is_some() {
-        alg.hmac()
-    } else {
-        !alg.hmac() && rules.algorithms.contains(&alg)
-    };
+    if !rules.algorithms.contains(&alg) {
+        return Err(Failure::Algorithm);
+    }
+    let secret_ok = rules.hmac_secret.as_ref().is_some_and(|s| !s.is_empty());
+    let allowed = if secret_ok { alg.hmac() } else { !alg.hmac() };
     if allowed { Ok(alg) } else { Err(Failure::Algorithm) }
 }
 
@@ -316,7 +317,7 @@ pub fn check_alg(t: &Unverified, rules: &Rules) -> Result<Alg, Failure> {
 pub fn verify_signature(t: &Unverified, rules: &Rules, keys: &[Jwk]) -> Result<(), Failure> {
     let alg = check_alg(t, rules)?;
     let input = t.signing_input.as_bytes();
-    if let Some(secret) = &rules.hmac_secret {
+    if let Some(secret) = rules.hmac_secret.as_ref().filter(|s| !s.is_empty()) {
         return if hmac_ok(alg, secret, input, &t.signature) {
             Ok(())
         } else {
@@ -352,11 +353,17 @@ pub fn verify_signature(t: &Unverified, rules: &Rules, keys: &[Jwk]) -> Result<(
 fn int_claim(claims: &Map<String, Value>, name: &str) -> Result<Option<i64>, Failure> {
     match claims.get(name) {
         None => Ok(None),
-        Some(v) => v
-            .as_i64()
-            .or_else(|| v.as_f64().map(|f| f as i64))
-            .map(Some)
-            .ok_or(Failure::Malformed),
+        Some(v) => {
+            if let Some(i) = v.as_i64() {
+                return Ok(Some(i));
+            }
+            // Float timestamps: accept only finite values exactly representable as i64.
+            // `as i64` would saturate (1e30 -> i64::MAX, a never-expiring token).
+            match v.as_f64() {
+                Some(f) if f.is_finite() && f.abs() <= 9_007_199_254_740_991.0 => Ok(Some(f as i64)),
+                _ => Err(Failure::Malformed),
+            }
+        }
     }
 }
 
@@ -508,8 +515,37 @@ mod tests {
         assert_eq!(verify_signature(&t, &rules(), &[]), Err(Failure::Algorithm));
         let mut r = rules();
         r.hmac_secret = Some(b"secret".to_vec());
+        // With an HMAC secret the token still needs its alg on the whitelist.
+        assert_eq!(verify_signature(&t, &r, &[]), Err(Failure::Algorithm));
+        r.algorithms.push(Alg::Hs256);
         assert_eq!(verify_signature(&t, &r, &[]), Ok(()));
+        // An empty secret is no secret: HS* is refused even when listed.
+        r.hmac_secret = Some(Vec::new());
+        assert_eq!(verify_signature(&t, &r, &[]), Err(Failure::Algorithm));
         assert!(decode(&"a".repeat(MAX_TOKEN + 1)).is_err());
+    }
+
+    #[test]
+    fn absurd_float_times_are_malformed_not_saturated() {
+        // 1e30 as exp must not saturate to i64::MAX (never expires).
+        let claims = json!({"iss": "https://idp", "aud": "antirion", "exp": 1e30});
+        let input = format!("{}.{}", enc(&json!({"alg": "EdDSA"})), enc(&claims));
+        let t = Unverified {
+            alg: Some(Alg::EdDsa),
+            alg_name: "EdDSA".into(),
+            kid: None,
+            claims: claims.as_object().unwrap().clone(),
+            signing_input: input,
+            signature: Vec::new(),
+        };
+        assert_eq!(verify_claims(&t, &rules(), 0), Err(Failure::Malformed));
+        // A normal float exp still works.
+        let claims = json!({"iss": "https://idp", "aud": "antirion", "exp": 1000.0});
+        let t = Unverified {
+            claims: claims.as_object().unwrap().clone(),
+            ..t
+        };
+        assert_eq!(verify_claims(&t, &rules(), 950), Ok(()));
     }
 
     #[test]
@@ -521,6 +557,7 @@ mod tests {
         assert!(w(json!({"groups": "ml", "tier": "gold", "org.id": "a"})));
         assert!(!w(json!({"groups": "ml", "tier": "silver"})));
         assert!(w(json!({"tier": ["silver", "gold"]})));
-        assert!(w(json!({})));
+        // Empty wanted matches nothing (never a catch-all).
+        assert!(!w(json!({})));
     }
 }
