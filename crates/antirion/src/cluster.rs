@@ -17,7 +17,8 @@ use anyhow::{Context, anyhow, bail};
 use serde_json::Value;
 
 use crate::startup::{
-    VERSION, configured_keys, persisted_state, random_bytes, resolved_string, sealed_value,
+    MIN_BOOTSTRAP_TOKEN, VERSION, configured_keys, persisted_state, random_bytes, resolved_string,
+    sealed_value,
 };
 
 /// The exit status of a node whose binary is older than the store's schema allows.
@@ -26,9 +27,6 @@ pub(crate) const EXIT_SCHEMA_TOO_NEW: u8 = 78;
 fn duration(v: Option<&String>, default: Duration) -> Duration {
     v.and_then(|s| parse_duration(s)).unwrap_or(default)
 }
-
-/// The shortest bootstrap token a cluster accepts; every well-known weak value is shorter.
-const MIN_BOOTSTRAP_TOKEN: usize = 32;
 
 /// The startup document's cluster settings must name the shared stores, and a strong bootstrap
 /// token: a cluster has no data directory to generate one into.

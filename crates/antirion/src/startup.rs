@@ -114,6 +114,17 @@ async fn resolve_addr(listen: &str) -> anyhow::Result<SocketAddr> {
         .ok_or_else(|| anyhow!("the listen address {listen} resolves to nothing"))
 }
 
+/// The shortest accepted bootstrap token, from any source an operator can influence. The
+/// generated token is always far longer; this refuses empty and guessable hand-written ones.
+pub(crate) const MIN_BOOTSTRAP_TOKEN: usize = 32;
+
+fn require_bootstrap_len(token: &str, source: &str) -> anyhow::Result<()> {
+    if token.chars().count() < MIN_BOOTSTRAP_TOKEN {
+        anyhow::bail!("the bootstrap token from {source} must be at least {MIN_BOOTSTRAP_TOKEN} characters");
+    }
+    Ok(())
+}
+
 /// The bootstrap credential: the configured one (or, without a config document, the one in
 /// `ANTIRION_BOOTSTRAP_TOKEN`), else a generated token kept in the store directory.
 fn bootstrap_token(
@@ -122,15 +133,18 @@ fn bootstrap_token(
     no_config: Option<&NoConfig>,
 ) -> anyhow::Result<(String, TokenSource)> {
     if let Some(t) = resolved_string(doc, "/auth/admin/bootstrap_token")? {
+        require_bootstrap_len(&t, "auth.admin.bootstrap_token")?;
         return Ok((t, TokenSource::Configured));
     }
     if let Some(t) = no_config.and_then(|n| n.bootstrap_token.clone()) {
+        require_bootstrap_len(&t, "ANTIRION_BOOTSTRAP_TOKEN")?;
         return Ok((t, TokenSource::Env));
     }
     let file = store_dir.join("bootstrap-token");
     if let Ok(existing) = std::fs::read_to_string(&file) {
         let token = existing.trim().to_owned();
         if !token.is_empty() {
+            require_bootstrap_len(&token, "the bootstrap-token file")?;
             return Ok((token, TokenSource::Kept(file)));
         }
     }
@@ -800,6 +814,45 @@ mod tests {
     use antirion_config::{DetailCode, DocPath};
 
     use super::*;
+
+    fn no_config_with(token: Option<String>) -> NoConfig {
+        NoConfig {
+            data_dir: PathBuf::from("/tmp"),
+            host: "127.0.0.1".into(),
+            data_port: 8080,
+            admin_port: 8081,
+            public_origin: String::new(),
+            data_plane_url: String::new(),
+            bootstrap_token: token,
+            encryption_key: None,
+        }
+    }
+
+    #[test]
+    fn short_or_empty_bootstrap_tokens_are_refused_from_every_source() {
+        let dir = std::env::temp_dir().join(format!("antirion-bootstrap-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty_doc = serde_json::json!({});
+        for bad in ["", "x", "0123456789"] {
+            // Configured.
+            let doc = serde_json::json!({"auth": {"admin": {"bootstrap_token": bad}}});
+            assert!(bootstrap_token(&doc, &dir, None).is_err(), "config {bad:?}");
+            // Environment (no-config mode).
+            let nc = no_config_with(Some(bad.to_owned()));
+            assert!(
+                bootstrap_token(&empty_doc, &dir, Some(&nc)).is_err(),
+                "env {bad:?}"
+            );
+        }
+        // A kept file token that is short is refused too.
+        std::fs::write(dir.join("bootstrap-token"), "tiny").unwrap();
+        assert!(bootstrap_token(&empty_doc, &dir, None).is_err());
+        // A long configured token passes.
+        let doc =
+            serde_json::json!({"auth": {"admin": {"bootstrap_token": "01234567890123456789012345678901"}}});
+        assert!(bootstrap_token(&doc, &dir, None).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_store_that_cannot_take_the_document_is_not_an_invalid_configuration() {
