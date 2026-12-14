@@ -63,17 +63,22 @@ pub fn effective_price(
         pricing.models.get(upstream_model),
         from_catalog.as_ref(),
     ];
+    // Merging can combine a rate from one level with a multiplier from another, a scaling no
+    // single level held. Such a merge keeps the lower validated price (the overflowing level
+    // is skipped), never no price: `unpriced` with a non-zero unpriced policy would serve the
+    // call free (independent review P1). A single level always validates (parse checked it),
+    // so the lowest present level seeds `out`.
     let mut out: Option<Price> = None;
     for p in levels.into_iter().flatten().rev() {
-        out = Some(match out {
-            Some(lower) => p.over(&lower),
+        let candidate = match &out {
+            Some(lower) => p.over(lower),
             None => p.clone(),
-        });
+        };
+        if candidate.validate_scaling().is_ok() {
+            out = Some(candidate);
+        }
     }
-    // Merging can combine a rate from one level with a multiplier from another, a scaling no
-    // single level held: an overflowing merge is no price (the call settles `unpriced`), never a
-    // silently saturated maximum rate.
-    out.filter(|p| p.validate_scaling().is_ok())
+    out
 }
 
 /// The per-call price of an MCP tool: the exact `"<server>/<tool>"` key wins over `"<server>/*"`.
@@ -149,15 +154,23 @@ mod tests {
     }
 
     #[test]
-    fn a_merged_scaling_overflow_is_no_price() {
-        // Each level parses alone; merged, the rate and the multiplier overflow together.
+    fn a_merged_scaling_overflow_skips_the_overflowing_level() {
+        // Each level parses alone; merged, the rate and the multiplier overflow together. The
+        // overflowing (deployment) level is skipped: the call stays priced at the lower
+        // level's rates, never unpriced/free (independent review P1).
         let big = "100000000000000000000";
         let own = Price::parse(&json!({"service_tiers": {"priority": big}})).unwrap();
         let pricing = PricingSettings::from_value(Some(&json!({
             "models": {"gpt-4o": {"input": big}}
         })))
         .unwrap();
-        assert!(effective_price(&pricing, None, "openai", "gpt-4o", Some(&own)).is_none());
+        let eff = effective_price(&pricing, None, "openai", "gpt-4o", Some(&own)).unwrap();
+        assert_eq!(eff.base.get(Rate::Input), Some(d(big)));
+        assert!(eff.validate_scaling().is_ok());
+        assert!(
+            eff.service_tiers.get("priority").is_none(),
+            "the overflowing level contributed nothing"
+        );
     }
 
     #[test]

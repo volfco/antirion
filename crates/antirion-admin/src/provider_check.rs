@@ -176,6 +176,8 @@ struct ListOutcome {
     result: Result<Vec<Listed>, Failure>,
     status: Option<u16>,
     upstream_id: Option<String>,
+    /// False when the page cap stopped the walk with a further page pending.
+    complete: bool,
 }
 
 async fn list(call: &Call, p: &Arc<ProviderRt>, listing: Listing, key: Option<&str>) -> ListOutcome {
@@ -186,6 +188,7 @@ async fn list(call: &Call, p: &Arc<ProviderRt>, listing: Listing, key: Option<&s
         result: Ok(Vec::new()),
         status: None,
         upstream_id: None,
+        complete: true,
     };
     for _ in 0..MAX_PAGES {
         let request_id = RequestId::generate();
@@ -223,8 +226,14 @@ async fn list(call: &Call, p: &Arc<ProviderRt>, listing: Listing, key: Option<&s
                     }
                 }
                 match parsed.next {
-                    Some(next) if Some(&next) != page.as_ref() => page = Some(next),
-                    _ => break,
+                    Some(next) if Some(&next) != page.as_ref() => {
+                        page = Some(next);
+                        out.complete = false;
+                    }
+                    _ => {
+                        out.complete = true;
+                        break;
+                    }
                 }
             }
         }
@@ -634,12 +643,23 @@ fn import_allowed(principal: &AdminPrincipal, enabled: bool) -> bool {
 }
 
 /// Imports the prices of a just-fetched model list into `pricing.models`, when the upstream
-/// import is enabled; a failure to store them is logged, never failed to the operator.
-async fn import_prices(call: &Call, p: &ProviderRt, models: &[Listed]) {
-    if !call.snap.pricing.settings.upstream_import.enabled {
+/// import is enabled and the caller may apply config — on every path that calls this (the
+/// `GET` listing and the `:test` probe alike; independent review P1). A failure to store them
+/// is logged, never failed to the operator. `complete` says the listing was read to the end;
+/// only then may the import prune (see pricing_import).
+async fn import_prices(call: &Call, p: &ProviderRt, models: &[Listed], complete: bool) {
+    let enabled = call.snap.pricing.settings.upstream_import.enabled;
+    if !enabled {
         return;
     }
-    match antirion_runtime::pricing_import::import_listed(&call.rt, p.kind.as_str(), models).await {
+    if !import_allowed(&call.principal, enabled) {
+        tracing::info!(
+            provider = %p.name,
+            "upstream model prices were not imported: the caller may not apply config"
+        );
+        return;
+    }
+    match antirion_runtime::pricing_import::import_listed(&call.rt, p.kind.as_str(), models, complete).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(provider = %p.name, models = n, "upstream model prices were imported"),
         Err(why) => {
@@ -741,7 +761,8 @@ pub(crate) async fn test(call: &Call, name: &str) -> Result<Response, AdminError
                 models: Arc::new(models.clone()),
             },
         );
-        import_prices(call, p, models).await;
+        // A probe's list is not completeness-tracked: writes allowed, prune never.
+        import_prices(call, p, models, false).await;
     }
     call.audit_with(
         "POST providers:test",
@@ -870,51 +891,44 @@ pub(crate) async fn models(call: &Call, name: &str) -> Result<Response, AdminErr
     let now = call.rt.now();
     let checks = &call.rt.state.provider_checks;
     let mut error = None;
-    let mut listed: Option<(Arc<Vec<Listed>>, UtcMicros)> = None;
+    let mut listed: Option<(Arc<Vec<Listed>>, UtcMicros, bool)> = None;
     if let Some(listing) = p.listing() {
         let print = fingerprint(call, name);
         let kept = (!refresh)
             .then(|| checks.list(name, print, now, LIST_MAX_AGE))
             .flatten();
         listed = match kept {
-            Some(f) => Some((f.models, f.at)),
-            None => match Box::pin(list(call, p, listing, None)).await.result {
-                Ok(models) => {
-                    let models = Arc::new(models);
-                    checks.store_list(
-                        name,
-                        Fetched {
-                            fingerprint: print,
-                            at: now,
-                            models: Arc::clone(&models),
-                        },
-                    );
-                    // This GET writes `pricing.models` when it imports: only for a caller who may
-                    // apply config. Any other caller still gets the list; the import is skipped
-                    // (and logged), never an error here.
-                    if import_allowed(
-                        &call.principal,
-                        call.snap.pricing.settings.upstream_import.enabled,
-                    ) {
-                        import_prices(call, p, &models).await;
-                    } else if call.snap.pricing.settings.upstream_import.enabled {
-                        tracing::info!(
-                            provider = %p.name,
-                            "upstream model prices were not imported: the caller may not apply config"
+            // A cached list does not record whether its walk completed: never prune from it.
+            Some(f) => Some((f.models, f.at, false)),
+            None => match Box::pin(list(call, p, listing, None)).await {
+                outcome => match outcome.result {
+                    Ok(models) => {
+                        let complete = outcome.complete;
+                        let models = Arc::new(models);
+                        checks.store_list(
+                            name,
+                            Fetched {
+                                fingerprint: print,
+                                at: now,
+                                models: Arc::clone(&models),
+                            },
                         );
+                        // The `config:apply` gate lives in `import_prices` (shared with
+                        // `:test`); any other caller still gets the list.
+                        import_prices(call, p, &models, complete).await;
+                        Some((models, now, complete))
                     }
-                    Some((models, now))
-                }
-                Err(f) => {
-                    error = Some(f.message);
-                    None
-                }
+                    Err(f) => {
+                        error = Some(f.message);
+                        None
+                    }
+                },
             },
         };
     }
     let kind = p.kind;
     let (mut items, source, fetched_at): (Vec<Value>, &str, Option<String>) = match &listed {
-        Some((models, at)) => (
+        Some((models, at, _)) => (
             models.iter().map(|m| model_json(p, &m.id, Some(m))).collect(),
             "provider",
             Some(at.to_rfc3339_seconds()),

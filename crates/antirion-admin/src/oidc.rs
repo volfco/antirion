@@ -437,7 +437,9 @@ async fn finish(
         .and_then(Value::as_str)
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| refused("The ID token names no email address."))?;
-    if !email_verified(&t.claims) {
+    // Absent `email_verified` is tolerated only when the provider opts in (IdPs that never
+    // emit the claim); present-but-false always refuses.
+    if !email_verified(&t.claims) && !(p.allow_unverified_email && !t.claims.contains_key("email_verified")) {
         return Err(refused(
             "The ID token does not confirm that the email address is verified.",
         ));

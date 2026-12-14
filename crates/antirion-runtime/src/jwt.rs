@@ -174,6 +174,9 @@ pub struct OidcProviderRt {
     /// The operator lets discovery and the JWKS come over plain http or an unverified TLS
     /// connection.
     pub allow_insecure_discovery: bool,
+    /// The IdP omits `email_verified`: sign-in may proceed on an absent claim (present-but-
+    /// false still refuses). Off by default (independent review P2, compat escape hatch).
+    pub allow_unverified_email: bool,
 }
 
 /// Compiles `auth.admin.sso.oidc`.
@@ -215,6 +218,8 @@ pub fn compile_oidc(doc: &Value) -> HashMap<String, OidcProviderRt> {
                 display_name: p.get("display_name").and_then(Value::as_str).map(str::to_owned),
                 default_role_bindings: pairs(p.get("default_role_bindings"), "role", "scope"),
                 allow_insecure_discovery: p.get("allow_insecure_discovery").and_then(Value::as_bool)
+                    == Some(true),
+                allow_unverified_email: p.get("allow_unverified_email").and_then(Value::as_bool)
                     == Some(true),
             },
         );

@@ -3,7 +3,8 @@
 ## State (2026-12-14)
 - Local `main` == upstream/main + 27 commits after the adversarial review (`ADVERSARIAL-REVIEW.md`, HEAD `a73e508`), per user decision 2026-12-13. `ADVERSARIAL-REVIEW.md` remains untracked (user choice).
 - Adversarial-review residual batches 1–6 are committed: `7114a0b` (headroom/YAML/singleton/traversal), `0f46173` (exports, change actions, SSO origins, CLI DNS pinning), `24c9770` (price scaling overflow, status-aware charging, usage credit, `fail_closed` default), `d95feb9` (guardrail normalization, decode-then-scan secrets, unextracted fields, window holdback, fail-closed request schema), `0374044` (idempotency fencing + replay authorization fingerprint, read-only content gate, one-human-per-email, fail-closed governance, console sinks), `ae262ae` (last open schema node closed; SSO entry-point throttle; picker denylist widened; `TrustClass::Credential` boundary documented and table-tested).
-- Batch 7 (uncommitted on `ae262ae`, parent commits): pricing-import prune of unlisted models; test gaps closed (cache tenant isolation, reservation crash/replay, OIDC success+tamper, egress connect/resolve/redirect); `admin_stack` red fixed at its root cause in `merge_apply` (see below). Valve/PG gated tests unchanged (report-only).
+- Batch 7 committed (`9b4667e`): pricing-import prune of unlisted models; test gaps closed (cache tenant isolation, reservation crash/replay, OIDC success+tamper, egress connect/resolve/redirect); `admin_stack` red fixed at its root cause in `merge_apply` (see below). Valve/PG gated tests unchanged (report-only).
+- Independent review over batches 1–7 done: no P0; two P1 fixes and P2 tradeoffs landed in the close-out commit (see decisions.md 2026-12-14 review entry).
 - Verified landed overall: all CRITICAL items C-01…C-07, the authN/authZ hardening batch, the egress/MCP/PG/SMTP hardening batch, and residual batches 1–6. Regression tests landed with each batch.
 
 ## Task list (todo tool)
@@ -19,7 +20,7 @@
 10. Streaming/realtime/wasm/concurrency (done)
 11. Auth/egress/SSRF tails (done: OIDC `email_verified`, SSO throttle, CLI DNS pinning, SigV4, Debug redaction; raw-URI passthrough guarded in batch 1)
 12. High-value tests from x-tests gaps (done in batch 7 at feasible levels; Valkey/PG differential proptests remain env-gated by design)
-13. Close out ← current: this docs refresh; then one independent review over the full delta, then close-out (decisions/notes/continue current; push per user decision)
+13. Close out (done: independent review over batches 1–7, P1/P2 fixes, docs current; push pending user decision)
 
 ## Open verification items
 - `put_record_once` (R1 vs R2 conflict): **cleared**. Code read showed two autocommit statements but the delete only expires stale rows, so the replay claim was not reopenable; the realtime batch then made both dialects a single statement/transaction anyway.
@@ -27,7 +28,8 @@
 - `x-accounting`/`x-xcrash` tails: corroborate settlement/ledger findings already fixed; no separate open action. Carried as corroboration only.
 
 ## Carried residuals (not open findings)
-- SCIM user create/replace/patch and the own-account email change (`me.rs`) write user emails without the batch-5 uniqueness rule. Recorded in batch 5; not widened since.
+- Review-accepted tradeoffs: no-config non-loopback nodes build `localhost` links (config-file deploys without `public_origin` refuse to start); picker drops `key`-segment headers (loses exotic routing matches, falls back); explicit window-mode secrets defs need `holdback_chars` ≥ 8192 (load error says so); throttle counts stay per-node (documented at `ConsoleState::throttle`).
+- SCIM/`me.rs` email-uniqueness bypass from batch 5's first pass: **closed** in the same commit (`0374044` follow-up edits) — `email_taken` is shared by resources, `me.rs` and `scim/users.rs`.
 - Fireworks inference `/models` live response shape unverified (`todo.md`).
 - `docs/admin-workspace` alignment for the Admin visibility flag (duplicate tier template node `Member`) from the router batch.
 - SSO entry-point throttle counts are per-node (`throttle_client` is synchronous); accepted limit, documented at `ConsoleState::throttle`.

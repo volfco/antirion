@@ -7924,6 +7924,11 @@
                         "type": "boolean",
                         "default": false,
                         "description": "Fetch discovery, the JWKS and the token endpoint over plain http or an unverified TLS profile outside test mode."
+                      },
+                      "allow_unverified_email": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Let sign-in proceed when the ID token carries no email_verified claim (some IdPs never emit it); a present false still refuses."
                       }
                     },
                     "required": [

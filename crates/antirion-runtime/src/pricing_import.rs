@@ -55,7 +55,17 @@ fn object_mut<'a>(parent: &'a mut Map<String, Value>, key: &str) -> Option<&'a m
 /// whose model the provider no longer lists while it still holds the recorded value (an
 /// operator-edited value is never deleted). Returns the candidate document and how many
 /// `pricing.models` entries changed. Unchanged when the import is disabled.
+///
+/// Each item's completeness flag says whether its listing was read to the end: an incomplete
+/// (page-truncated) listing may write, but must never prune — models on unread pages look
+/// absent (independent review P2).
 fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
+    let items: Vec<(String, Vec<Listed>, bool)> =
+        items.iter().map(|(t, m)| (t.clone(), m.clone(), true)).collect();
+    plan_items(doc, &items)
+}
+
+fn plan_items(doc: &Value, items: &[(String, Vec<Listed>, bool)]) -> (Value, usize) {
     let enabled = doc
         .pointer("/pricing/upstream_import/enabled")
         .and_then(Value::as_bool)
@@ -82,7 +92,7 @@ fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
     // A token rate beyond any real list price means a vendor's field was read with the wrong
     // unit (per-1M read as per-token lands 10⁶× too high); such a price is not imported.
     let cap = Dec::parse("100000").unwrap_or(Dec::ZERO);
-    for (provider_type, listed) in items {
+    for (provider_type, listed, _) in items {
         let mut sorted: Vec<&Listed> = listed.iter().collect();
         sorted.sort_by(|a, b| a.id.cmp(&b.id));
         for model in sorted {
@@ -122,7 +132,10 @@ fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
     // is kept, and a recorded entry already deleted by hand stays deleted (its record remains,
     // so a relisting does not resurrect it).
     let mut deletes: Vec<String> = Vec::new();
-    for (provider_type, listed) in items {
+    for (provider_type, listed, complete) in items {
+        if !complete {
+            continue;
+        }
         let prefix = format!("{provider_type}/");
         for (key, recorded) in &records {
             let Some(model_id) = key.strip_prefix(&prefix) else {
@@ -175,25 +188,30 @@ fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
 ///
 /// # Errors
 /// When the change could not be stored.
-pub async fn import_listed(rt: &Runtime, provider_type: &str, models: &[Listed]) -> Result<usize, String> {
-    apply(rt, &[(provider_type.to_owned(), models.to_vec())]).await
+pub async fn import_listed(
+    rt: &Runtime,
+    provider_type: &str,
+    models: &[Listed],
+    complete: bool,
+) -> Result<usize, String> {
+    apply(rt, &[(provider_type.to_owned(), models.to_vec(), complete)]).await
 }
 
-async fn apply(rt: &Runtime, items: &[(String, Vec<Listed>)]) -> Result<usize, String> {
+async fn apply(rt: &Runtime, items: &[(String, Vec<Listed>, bool)]) -> Result<usize, String> {
     let snap = rt.gens.load();
     if !snap.pricing.settings.upstream_import.enabled {
         return Ok(0);
     }
     // Nothing to change against the serving document: skip the commit entirely.
-    if plan(&snap.config.doc, items).1 == 0 {
+    if plan_items(&snap.config.doc, items).1 == 0 {
         return Ok(0);
     }
-    let items: Vec<(String, Vec<Listed>)> = items.to_vec();
+    let items: Vec<(String, Vec<Listed>, bool)> = items.to_vec();
     let count = Arc::new(parking_lot::Mutex::new(0usize));
     let written = Arc::clone(&count);
     let result = rt
         .mutate(|state| {
-            let (candidate, changed) = plan(&state.doc, &items);
+            let (candidate, changed) = plan_items(&state.doc, &items);
             *written.lock() = changed;
             Ok::<_, String>(Mutation {
                 candidate,
@@ -244,11 +262,13 @@ async fn fetch_list(
     snap: &Snapshot,
     p: &Arc<antirion_providers::ProviderRt>,
     listing: Listing,
-) -> Result<Vec<Listed>, String> {
+) -> Result<(Vec<Listed>, bool), String> {
     let d = DeploymentRt::direct(p, "", "", None);
     let tls = snap.security.egress_tls.clone().unwrap_or_else(|| p.tls.clone());
     let mut models: Vec<Listed> = Vec::new();
     let mut page: Option<String> = None;
+    // False only when the page cap stops the walk with a further page pending.
+    let mut complete = true;
     for _ in 0..MAX_PAGES {
         let request_id = RequestId::generate();
         let mut request = d
@@ -287,12 +307,18 @@ async fn fetch_list(
             }
         }
         match parsed.next {
-            Some(next) if Some(&next) != page.as_ref() => page = Some(next),
-            _ => break,
+            Some(next) if Some(&next) != page.as_ref() => {
+                page = Some(next);
+                complete = false;
+            }
+            _ => {
+                complete = true;
+                break;
+            }
         }
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(models)
+    Ok((models, complete))
 }
 
 /// Fetches every provider that has a model listing (sorted by name, so when two providers of one
@@ -302,13 +328,13 @@ async fn fetch_list(
 async fn refresh(rt: &Runtime, snap: &Snapshot) -> bool {
     let mut names: Vec<&String> = snap.providers.providers.keys().collect();
     names.sort();
-    let mut by_type: BTreeMap<String, Vec<Listed>> = BTreeMap::new();
+    let mut by_type: BTreeMap<String, (Vec<Listed>, bool)> = BTreeMap::new();
     let mut ok = true;
     for name in names {
         let p = &snap.providers.providers[name];
         let Some(listing) = p.listing() else { continue };
         match fetch_list(rt, snap, p, listing).await {
-            Ok(models) => {
+            Ok((models, complete)) => {
                 rt.state.provider_checks.store_list(
                     name,
                     Fetched {
@@ -317,10 +343,13 @@ async fn refresh(rt: &Runtime, snap: &Snapshot) -> bool {
                         models: Arc::new(models.clone()),
                     },
                 );
-                let into = by_type.entry(p.kind.as_str().to_owned()).or_default();
+                let into = by_type
+                    .entry(p.kind.as_str().to_owned())
+                    .or_insert_with(|| (Vec::new(), true));
+                into.1 &= complete;
                 for m in models {
-                    if !into.iter().any(|x| x.id == m.id) {
-                        into.push(m);
+                    if !into.0.iter().any(|x| x.id == m.id) {
+                        into.0.push(m);
                     }
                 }
             }
@@ -333,7 +362,8 @@ async fn refresh(rt: &Runtime, snap: &Snapshot) -> bool {
     // Apply whenever a listing succeeded, priced or not: an empty or priceless listing is what
     // prunes entries for models the provider stopped listing.
     if !by_type.is_empty() {
-        let items: Vec<(String, Vec<Listed>)> = by_type.into_iter().collect();
+        let items: Vec<(String, Vec<Listed>, bool)> =
+            by_type.into_iter().map(|(t, (m, c))| (t, m, c)).collect();
         match apply(rt, &items).await {
             Ok(0) => {}
             Ok(n) => {
@@ -396,7 +426,7 @@ pub async fn run(rt: Arc<Runtime>) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::plan;
+    use super::{plan, plan_items};
     use antirion_providers::listing::{Listed, UpstreamPrice};
 
     fn listed(id: &str, input: &str, output: &str) -> Listed {
@@ -517,6 +547,18 @@ mod tests {
             }],
         )];
         let (candidate, changed) = plan(&imported, &unpriced);
+        assert_eq!(changed, 0);
+        assert_eq!(candidate, imported);
+    }
+
+    #[test]
+    fn an_incomplete_listing_never_prunes() {
+        // A page-truncated listing looks like models vanished; pruning on it would drop
+        // imported prices for models on unread pages (independent review P2).
+        let items = vec![("openai".to_owned(), vec![listed("gpt-x", "2.5", "10")])];
+        let (imported, _) = plan(&doc(json!({})), &items);
+        let partial = vec![("openai".to_owned(), Vec::new(), false)];
+        let (candidate, changed) = plan_items(&imported, &partial);
         assert_eq!(changed, 0);
         assert_eq!(candidate, imported);
     }

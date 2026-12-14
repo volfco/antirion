@@ -82,6 +82,11 @@ impl Runtime {
     }
 
     fn throttle_ip(&self, kind: &str, ip: Option<&str>) -> Result<(), IdentityError> {
+        if ip.is_none() {
+            // No peer address, no throttle (independent review P2). The socket path always
+            // attaches one; this warns so an in-process caller cannot silently lose it.
+            tracing::warn!(kind, "sign-in throttle skipped: no peer address");
+        }
         let snap = self.gens.load();
         let c = &snap.identity.console;
         match ip.and_then(|ip| {
@@ -108,6 +113,9 @@ impl Runtime {
     }
 
     fn count_ip(&self, kind: &str, ip: Option<&str>) {
+        if ip.is_none() {
+            tracing::warn!(kind, "sign-in failure not counted: no peer address");
+        }
         let snap = self.gens.load();
         let c = &snap.identity.console;
         if let Some(ip) = ip {

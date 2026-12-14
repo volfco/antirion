@@ -640,7 +640,7 @@ fn window_rule(doc: &Value, g: &Guardrails, att: &Value, errors: &mut Vec<Config
             errors.push(ConfigError::new(
                 &p,
                 DetailCode::Conflict,
-                format!("this pattern can match more than holdback_chars ({holdback}) characters, so window mode cannot enforce it"),
+                format!("this pattern can match more than holdback_chars ({holdback}) characters, so window mode cannot enforce it; raise holdback_chars or use streaming mode auto"),
             ));
         }
     }
