@@ -105,10 +105,17 @@ fn chosen(destination: &[String], endpoints: &[(usize, usize, String)]) -> Vec<u
 /// always-deny list does not name it: the picker is told routing inputs, never secrets.
 fn credential_shaped(name: &str) -> bool {
     name == "token"
+        || name == "key"
+        || name == "apikey"
         || name.ends_with("-token")
-        || name
-            .split('-')
-            .any(|seg| matches!(seg, "secret" | "password" | "credential"))
+        || name.ends_with("-key")
+        || name.contains("apikey")
+        || name.split('-').any(|seg| {
+            matches!(
+                seg,
+                "secret" | "password" | "passwd" | "passphrase" | "credential" | "key" | "apikey"
+            )
+        })
 }
 
 /// Query parameter names whose values are credentials (Gemini-style `?key=`, OAuth callbacks).
@@ -391,6 +398,29 @@ mod tests {
         assert!(credential_shaped("x-client-secret"));
         assert!(!credential_shaped("x-request-id"));
         assert!(!credential_shaped("content-type"));
+        // The gaps the egress always-deny list leaves: bare and joined key/passphrase names.
+        for name in [
+            "x-apikey",
+            "apikey",
+            "x-my-key",
+            "key",
+            "x-passwd",
+            "x-passphrase",
+            "x-auth-token",
+            "auth-token",
+        ] {
+            assert!(credential_shaped(name), "{name}");
+        }
+        // Routing headers deployments match on pass through.
+        for name in [
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-region",
+            "x-request-id",
+            "content-type",
+        ] {
+            assert!(!credential_shaped(name), "{name}");
+        }
     }
 
     #[test]

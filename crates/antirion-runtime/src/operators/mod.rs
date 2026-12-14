@@ -117,6 +117,13 @@ fn bound_attempts(map: &mut HashMap<String, VecDeque<UtcMicros>>, now: UtcMicros
 impl ConsoleState {
     /// Records one attempt under `key` and says how long to wait when more than `max` fall within
     /// `window`.
+    ///
+    /// The attempts map is node-local: in a cluster each node throttles from its own counts, so
+    /// the effective limit is `max` per node (load balancers that spread one client's attempts
+    /// across nodes multiply it). Accepted limitation (2026-12-14): the sign-in paths call this
+    /// synchronously during credential checks, and the shared counter store is async, so moving
+    /// the counts there would rework every caller; revisit if a synchronous shared counter
+    /// ever exists.
     pub fn throttle(&self, key: &str, now: UtcMicros, max: u32, window: Duration) -> Option<Duration> {
         let mut map = self.attempts.lock();
         bound_attempts(&mut map, now, window);

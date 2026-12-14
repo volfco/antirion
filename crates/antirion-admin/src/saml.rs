@@ -123,9 +123,10 @@ pub(crate) async fn public(
     params: &[(String, String)],
     headers: &HeaderMap,
     body: &[u8],
+    peer: Option<&str>,
 ) -> Result<Response, AdminError> {
     match step {
-        "acs" if *method == Method::POST => Box::pin(acs(rt, name, headers, body)).await,
+        "acs" if *method == Method::POST => Box::pin(acs(rt, name, headers, body, peer)).await,
         "acs" => settle(
             rt,
             headers,
@@ -134,7 +135,14 @@ pub(crate) async fn public(
         ),
         _ if *method != Method::GET => Err(AdminError::method_not_allowed("GET")),
         "login" => {
-            let result = Box::pin(login(rt, name, params, headers, false)).await;
+            // The public SSO entry points carry the same per-client throttle as local sign-in.
+            let result = match rt.throttle_client(peer) {
+                Ok(()) => Box::pin(login(rt, name, params, headers, false)).await,
+                Err(e) => Err(AdminError::identity(e)),
+            };
+            if result.is_err() {
+                rt.count_failure(peer);
+            }
             settle(rt, headers, &Landing::SignIn, result)
         }
         _ => metadata(rt, name, headers),
@@ -286,10 +294,19 @@ pub(crate) async fn acs(
     name: &str,
     headers: &HeaderMap,
     body: &[u8],
+    peer: Option<&str>,
 ) -> Result<Response, AdminError> {
+    // The public SSO entry points carry the same per-client throttle as local sign-in.
+    if let Err(e) = rt.throttle_client(peer) {
+        return settle(rt, headers, &Landing::SignIn, Err(AdminError::identity(e))).map(|mut resp| {
+            unbind(&mut resp);
+            resp
+        });
+    }
     let (p, xml, on) = match Box::pin(answered(rt, name, headers, body)).await {
         Ok(found) => found,
         Err(e) => {
+            rt.count_failure(peer);
             return settle(rt, headers, &Landing::SignIn, Err(e)).map(|mut resp| {
                 unbind(&mut resp);
                 resp
@@ -298,6 +315,9 @@ pub(crate) async fn acs(
     };
     let landing = Landing::of(on.test, &on.return_to);
     let result = Box::pin(consume(rt, name, headers, &p, &xml, on)).await;
+    if result.is_err() {
+        rt.count_failure(peer);
+    }
     // The response settled this sign-in, in success or in a redirect failure: clear the binding,
     // as the OIDC and OAuth callbacks do.
     settle(rt, headers, &landing, result).map(|mut resp| {

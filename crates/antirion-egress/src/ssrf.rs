@@ -14,9 +14,16 @@ pub enum TrustClass {
     Operator,
     /// Taken from request content, or configured below gateway scope.
     ClientInfluenced,
-    /// The credential-acquisition client: the fixed token and metadata endpoints of the cloud
-    /// credential sources, or the endpoints an operator names for them. The one class that may reach
-    /// cloud metadata hosts.
+    /// The credential-acquisition client: the fixed metadata endpoints of the cloud credential
+    /// sources (`send_metadata` in `antirion-providers`), including the address an operator's
+    /// environment names for them. The one class that may reach cloud metadata hosts — and only
+    /// the well-known metadata addresses themselves (`is_metadata_addr`): 169.254.169.254,
+    /// 169.254.170.2/.23, 100.100.100.200, 168.63.129.16, `fd00:ec2::254`/::23 and
+    /// `fd20:ce::254`, by literal or by resolution. Everything else in the always-denied ranges
+    /// (the rest of 169.254.0.0/16, 0.0.0.0/8, link-local and multicast/reserved) stays denied
+    /// for this class too, so an env-named endpoint cannot be pointed at an arbitrary
+    /// link-local address. Non-public ranges (RFC1918, loopback, ULA) are reachable: credential
+    /// endpoints are operator-named internal services (a vault on 10.0.0.5, `localhost`).
     Credential,
 }
 
@@ -586,6 +593,35 @@ mod tests {
         );
         // Metadata names pass URL validation for this class (resolution is checked above).
         assert!(validate_url("http://metadata.google.internal/", cred, &p).is_ok());
+        // The class boundary, stated as one table (2026-12-14): only the well-known metadata
+        // addresses pass; the rest of the always-denied ranges never does; non-public ranges
+        // (RFC1918, loopback, ULA) pass because credential endpoints are operator-named
+        // internal services. The same addresses are refused for Operator and ClientInfluenced.
+        for addr in ["169.254.169.254", "fd00:ec2::254", "100.100.100.200"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(check_addr(ip, "h", cred, &p), Ok(()), "metadata {addr}");
+            assert_eq!(
+                check_addr(ip, "h", TrustClass::Operator, &p),
+                Err(Denied::AlwaysDenied),
+                "operator metadata {addr}"
+            );
+        }
+        for addr in ["169.254.1.1", "0.0.0.0", "fe80::1", "224.0.0.1"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(
+                check_addr(ip, "h", cred, &p),
+                Err(Denied::AlwaysDenied),
+                "non-metadata always-denied {addr}"
+            );
+        }
+        for addr in ["10.0.0.5", "192.168.1.1", "127.0.0.1", "::1", "fd00::1"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(
+                check_addr(ip, "h", cred, &p),
+                Ok(()),
+                "operator-named internal {addr}"
+            );
+        }
     }
 
     #[test]

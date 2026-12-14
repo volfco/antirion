@@ -119,9 +119,9 @@ fn lane<'a>(
         }
         return Ok(Box::pin(async move {
             if step == "login" {
-                oidc::login_page(rt, &name, &params, &parts.headers).await
+                oidc::login_page(rt, &name, &params, &parts.headers, peer.as_deref()).await
             } else {
-                oidc::callback(rt, &name, &params, &parts.headers)
+                oidc::callback(rt, &name, &params, &parts.headers, peer.as_deref())
                     .await
                     .map(|mut resp| {
                         oidc::unbind(&mut resp);
@@ -136,7 +136,17 @@ fn lane<'a>(
     {
         return Ok(Box::pin(async move {
             let body = read(body, limit, BODY_TOO_LARGE).await?;
-            saml::public(rt, &name, &step, &parts.method, &params, &parts.headers, &body).await
+            saml::public(
+                rt,
+                &name,
+                &step,
+                &parts.method,
+                &params,
+                &parts.headers,
+                &body,
+                peer.as_deref(),
+            )
+            .await
         }));
     }
     if let Some(rest) = path.strip_prefix("/admin/v1/auth/oauth/") {

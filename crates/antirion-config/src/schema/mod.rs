@@ -334,6 +334,86 @@ mod tests {
         }
     }
 
+    /// Every object a user writes is closed by the shipped schema; the one object that was
+    /// open (the cost-quality scorer) is closed here as a regression test.
+    #[test]
+    fn unknown_fields_are_rejected_at_every_level() {
+        let cases: Vec<Value> = vec![
+            {
+                let mut d = base();
+                d["providers"]["p"]["frobnicate"] = json!(1);
+                d
+            },
+            {
+                let mut d = base();
+                d["providers"]["p"]["auth"]["frobnicate"] = json!(1);
+                d
+            },
+            {
+                let mut d = base();
+                d["providers"]["p"]["auth"]["method"] = json!("aws_sigv4");
+                d["providers"]["p"]["auth"]["frobnicate"] = json!(1);
+                d
+            },
+            {
+                let mut d = base();
+                d["deployments"]["p"]["frobnicate"] = json!(1);
+                d
+            },
+            {
+                let mut d = base();
+                d["models"]["m"]["frobnicate"] = json!(1);
+                d
+            },
+            {
+                let mut d = base();
+                d["models"]["m"]["target"]["frobnicate"] = json!(1);
+                d
+            },
+            {
+                let mut d = base();
+                d["routes"] = json!({"r": {"tree": {"type": "weighted", "frobnicate": 1, "children": [{"deployment": "p", "weight": 1}]}}});
+                d
+            },
+            {
+                let mut d = base();
+                d["routes"] =
+                    json!({"r": {"tree": {"type": "deployment", "deployment": "p", "frobnicate": 1}}});
+                d
+            },
+            {
+                let mut d = base();
+                d["routes"] = json!({"r": {"tree": {"type": "cost_quality", "children": [{"deployment": "p"}], "scorer": {"kind": "random", "frobnicate": 1}}}});
+                d
+            },
+            {
+                let mut d = base();
+                d["policies"] = json!({"resilience": {"retry": {"retry_on_response": [{"header": "x", "equals": "y", "frobnicate": 1}]}}});
+                d
+            },
+        ];
+        let paths = [
+            "providers.p.frobnicate",
+            "providers.p.auth.frobnicate",
+            "providers.p.auth.frobnicate",
+            "deployments.p.frobnicate",
+            "models.m.frobnicate",
+            "models.m.target.frobnicate",
+            "routes.r.tree.frobnicate",
+            "routes.r.tree.frobnicate",
+            "routes.r.tree.scorer.frobnicate",
+            "policies.resilience.retry.retry_on_response[0].frobnicate",
+        ];
+        for (doc, path) in cases.into_iter().zip(paths) {
+            let got = codes(&doc);
+            assert!(
+                got.iter()
+                    .any(|(p, c)| p == path && *c == DetailCode::UnknownField),
+                "{path} not rejected as unknown: {got:?}"
+            );
+        }
+    }
+
     #[test]
     fn fractional_weight_is_rejected() {
         let mut doc = base();

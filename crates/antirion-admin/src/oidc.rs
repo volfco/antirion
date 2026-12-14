@@ -227,8 +227,16 @@ pub(crate) async fn login_page(
     name: &str,
     params: &[(String, String)],
     headers: &HeaderMap,
+    peer: Option<&str>,
 ) -> Result<Response, AdminError> {
-    let result = login(rt, name, params, headers, false).await;
+    // The public SSO entry points carry the same per-client throttle as local sign-in.
+    let result = match rt.throttle_client(peer) {
+        Ok(()) => login(rt, name, params, headers, false).await,
+        Err(e) => Err(AdminError::identity(e)),
+    };
+    if result.is_err() {
+        rt.count_failure(peer);
+    }
     settle(rt, headers, &Landing::SignIn, result)
 }
 
@@ -314,13 +322,23 @@ pub(crate) async fn callback(
     name: &str,
     params: &[(String, String)],
     headers: &HeaderMap,
+    peer: Option<&str>,
 ) -> Result<Response, AdminError> {
+    if let Err(e) = rt.throttle_client(peer) {
+        return settle(rt, headers, &Landing::SignIn, Err(AdminError::identity(e)));
+    }
     let login = match pending(rt, params, headers, |l| l.provider == name, STATE_LIFETIME).await {
         Ok(login) => login,
-        Err(e) => return settle(rt, headers, &Landing::SignIn, Err(e)),
+        Err(e) => {
+            rt.count_failure(peer);
+            return settle(rt, headers, &Landing::SignIn, Err(e));
+        }
     };
     let landing = Landing::of(login.test, &login.return_to);
     let result = Box::pin(finish(rt, name, params, login)).await;
+    if result.is_err() {
+        rt.count_failure(peer);
+    }
     settle(rt, headers, &landing, result)
 }
 

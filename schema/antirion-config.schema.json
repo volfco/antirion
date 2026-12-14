@@ -5155,7 +5155,8 @@
                 ]
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "input": {
           "$ref": "#/$defs/RoutingInput",

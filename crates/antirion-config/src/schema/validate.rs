@@ -295,6 +295,11 @@ impl Eval<'_> {
                         );
                     }
                     Some(s) => self.schema(s, value, path, out),
+                    // Standard JSON Schema: no `additionalProperties` means no constraint. The
+                    // shipped schema closes every object users write (`additionalProperties:
+                    // false`); the nodes that omit it are compositional partial views
+                    // (`allOf`/`if`/`then` branches, `$ref` siblings) evaluated against the whole
+                    // object, where a deny default would reject every valid document.
                     None => {}
                 }
             }
