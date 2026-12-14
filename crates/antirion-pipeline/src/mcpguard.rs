@@ -45,7 +45,8 @@ fn leaves(v: &Value, at: &str, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// The inspected strings of a tool result: text content items, then structured content leaves.
+/// The inspected strings of a tool result: every string leaf of every content item (text, image
+/// payload and annotations alike), then structured content leaves.
 fn result_texts(result: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (i, item) in result
@@ -55,11 +56,7 @@ fn result_texts(result: &Value) -> Vec<(String, String)> {
         .flatten()
         .enumerate()
     {
-        if item.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(t) = item.get("text").and_then(Value::as_str)
-        {
-            out.push((format!("/content/{i}/text"), t.to_owned()));
-        }
+        leaves(item, &format!("/content/{i}"), &mut out);
     }
     if let Some(sc) = result.get("structuredContent") {
         leaves(sc, "/structuredContent", &mut out);
@@ -205,7 +202,7 @@ impl McpGuard {
 impl CallHook for McpGuard {
     fn before_call<'a>(&'a self, call: &'a CallFacts<'a>) -> Pending<'a, HookVerdict> {
         Box::pin(async move {
-            if !matches!(call.method, "tools/call" | "prompts/get") {
+            if !matches!(call.method, "tools/call" | "prompts/get" | "resources/read") {
                 return HookVerdict::Continue;
             }
             let Some(args) = call.arguments.filter(|a| !a.is_null()) else {
@@ -213,6 +210,12 @@ impl CallHook for McpGuard {
             };
             let mut texts = Vec::new();
             leaves(args, "", &mut texts);
+            if call.method == "resources/read"
+                && let Some(u) = args.get("uri").and_then(Value::as_str)
+                && !texts.iter().any(|(p, _)| p == "/uri")
+            {
+                texts.push(("/uri".to_owned(), u.to_owned()));
+            }
             self.verdict(GuardStage::Input, args, texts).await
         })
     }
@@ -258,13 +261,19 @@ mod tests {
 
     #[test]
     fn tool_results_offer_text_items_and_structured_content() {
-        let r = json!({"content": [{"type": "text", "text": "hi"}, {"type": "image", "data": "x"}],
+        let r = json!({"content": [{"type": "text", "text": "hi"}, {"type": "image", "data": "x"}, {"type": "resource_link", "uri": "secret://k", "annotations": {"note": "y"}}],
                        "structuredContent": {"k": "v"}});
         let texts = result_texts(&r);
         assert_eq!(
             texts,
             vec![
+                ("/content/0/type".to_owned(), "text".to_owned()),
                 ("/content/0/text".to_owned(), "hi".to_owned()),
+                ("/content/1/type".to_owned(), "image".to_owned()),
+                ("/content/1/data".to_owned(), "x".to_owned()),
+                ("/content/2/type".to_owned(), "resource_link".to_owned()),
+                ("/content/2/uri".to_owned(), "secret://k".to_owned()),
+                ("/content/2/annotations/note".to_owned(), "y".to_owned()),
                 ("/structuredContent/k".to_owned(), "v".to_owned())
             ]
         );

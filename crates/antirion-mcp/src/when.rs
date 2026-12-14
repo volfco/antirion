@@ -31,6 +31,8 @@ pub(crate) struct Cond {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rule {
     pub(crate) conds: Vec<Cond>,
+    /// A condition failed to parse: the rule matches nothing.
+    pub(crate) invalid: bool,
     pub(crate) servers: Option<Vec<String>>,
     pub(crate) tools: BTreeMap<String, Vec<String>>,
     pub(crate) prompts: BTreeMap<String, Vec<String>>,
@@ -72,18 +74,23 @@ pub(crate) fn rules(v: &Value) -> Vec<Rule> {
     v.as_array()
         .into_iter()
         .flatten()
-        .map(|r| Rule {
-            conds: r
-                .get("match")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(cond)
-                .collect(),
-            servers: r.get("servers").map(|s| strings(Some(s))),
-            tools: item_lists(r.get("tools")),
-            prompts: item_lists(r.get("prompts")),
-            resources: item_lists(r.get("resources")),
+        .map(|r| {
+            let (mut conds, mut invalid) = (Vec::new(), false);
+            for c in r.get("match").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(x) = cond(c) {
+                    conds.push(x);
+                } else {
+                    invalid = true;
+                }
+            }
+            Rule {
+                conds,
+                invalid,
+                servers: r.get("servers").map(|s| strings(Some(s))),
+                tools: item_lists(r.get("tools")),
+                prompts: item_lists(r.get("prompts")),
+                resources: item_lists(r.get("resources")),
+            }
         })
         .collect()
 }
@@ -106,7 +113,7 @@ impl Cond {
 impl Rule {
     /// Whether every condition holds for `caller` (a rule without conditions never matches).
     pub(crate) fn matches(&self, caller: &Caller) -> bool {
-        !self.conds.is_empty() && self.conds.iter().all(|c| c.holds(caller))
+        !self.invalid && !self.conds.is_empty() && self.conds.iter().all(|c| c.holds(caller))
     }
 
     /// Whether the rule grants `server`; a rule without `servers` grants every server.

@@ -19,9 +19,11 @@ pub enum Detector {
     StripeKey,
     Jwt,
     PemPrivateKey,
+    GithubPat,
+    SlackAppToken,
 }
 
-pub(crate) const ALL: [Detector; 9] = [
+pub(crate) const ALL: [Detector; 11] = [
     Detector::OpenaiKey,
     Detector::AnthropicKey,
     Detector::AwsAccessKey,
@@ -31,6 +33,8 @@ pub(crate) const ALL: [Detector; 9] = [
     Detector::StripeKey,
     Detector::Jwt,
     Detector::PemPrivateKey,
+    Detector::GithubPat,
+    Detector::SlackAppToken,
 ];
 
 const PEM_BODY_MAX: usize = 16384;
@@ -44,6 +48,11 @@ static PATTERNS: LazyLock<Vec<(Detector, Regex)>> = LazyLock::new(|| {
         ),
         (Detector::AwsAccessKey, r"(?:AKIA|ASIA)[0-9A-Z]{16}"),
         (Detector::GithubToken, r"gh[pousr]_[A-Za-z0-9]{36,251}"),
+        (Detector::GithubPat, r"github_pat_[A-Za-z0-9_]{22,255}"),
+        (
+            Detector::SlackAppToken,
+            r"xapp-[0-9]+-[A-Za-z0-9]{2,20}-[A-Za-z0-9-]{10,100}",
+        ),
         (Detector::SlackToken, r"xox[abposr]-[A-Za-z0-9-]{10,250}"),
         (Detector::GoogleApiKey, r"AIza[0-9A-Za-z_-]{35}"),
         (Detector::StripeKey, r"[rs]k_(?:live|test)_[0-9A-Za-z]{16,247}"),
@@ -83,6 +92,8 @@ impl Detector {
             Detector::StripeKey => "stripe_key",
             Detector::Jwt => "jwt",
             Detector::PemPrivateKey => "pem_private_key",
+            Detector::GithubPat => "github_pat",
+            Detector::SlackAppToken => "slack_app_token",
         }
     }
 
@@ -94,6 +105,7 @@ impl Detector {
             Detector::AnthropicKey => Some(207),
             Detector::AwsAccessKey => Some(20),
             Detector::GithubToken | Detector::SlackToken | Detector::StripeKey => Some(255),
+            Detector::GithubPat | Detector::SlackAppToken => Some(255),
             Detector::GoogleApiKey => Some(39),
             Detector::Jwt => None,
             Detector::PemPrivateKey => Some(16448),
@@ -254,10 +266,9 @@ fn pem(text: &str) -> Vec<(usize, usize)> {
                     .map_or(text.len(), |(i, _)| body_from + i)
             })
             .unwrap_or(text.len());
-        let found = text
-            .get(body_from..)
-            .and_then(|t| end.find(t))
-            .filter(|e| body_from + e.start() <= window_end);
+        // The end marker is bounded by the window, so the search is one bounded pass per begin.
+        let window = text.get(body_from..window_end).unwrap_or("");
+        let found = end.find(window).filter(|e| body_from + e.start() <= window_end);
         match found {
             Some(e) => {
                 out.push((start, body_from + e.end()));
@@ -272,6 +283,21 @@ fn pem(text: &str) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fine_grained_pats_and_slack_app_tokens_are_detected() {
+        let cases = [
+            (Detector::GithubPat, "github_pat_Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3"),
+            (
+                Detector::SlackAppToken,
+                "xapp-1-A12345-1916891221198-49868a25ab3ff6983c56cc9b5fd11122",
+            ),
+        ];
+        for (d, t) in cases {
+            let spans = d.spans(t);
+            assert_eq!(spans.len(), 1, "{} missed {}", d.name(), t);
+        }
+    }
 
     #[test]
     fn detectors_find_their_credentials_within_boundaries() {

@@ -19,7 +19,7 @@ pub(crate) struct Scrub {
     hosts: Arc<Vec<String>>,
 }
 
-static CREDENTIALS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+static CREDENTIALS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"sk-antirion-[A-Za-z0-9_\-]+|ak-antirion-[A-Za-z0-9_\-]+",
         r"|sk-[A-Za-z0-9_\-]{3,}\*+[A-Za-z0-9_\-]+|sk-[A-Za-z0-9_\-]{8,}",
@@ -28,26 +28,28 @@ static CREDENTIALS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"|(?i:bearer)\s+[A-Za-z0-9._~+/\-]+=*",
         r"|(?i:(?:api[_-]?key|apikey|access_token|token|secret|password))\s*[=:]\s*[^\s,;&]+",
     ))
-    .ok()
+    .expect("hard-coded pattern")
 });
 
-static QUERY: LazyLock<Option<Regex>> = LazyLock::new(|| {
+static QUERY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)([?&](?:key|api_key|apikey|token|access_token|sig|signature|code|x-amz-signature|x-amz-credential",
         r"|x-amz-security-token)=)[^&\s#]+",
     ))
-    .ok()
+    .expect("hard-coded pattern")
 });
 
-static USERINFO: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(://)[^/@\s]+@").ok());
+static USERINFO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(://)[^/@\s]+@").expect("hard-coded pattern"));
 
-static IPV4: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b").ok());
+static IPV4: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b").expect("hard-coded pattern"));
 
-static INTERNAL_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
+static INTERNAL_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:[a-z0-9-]+\.)*[a-z0-9-]+\.(?:internal|local|localhost|corp|lan|intranet|svc|home\.arpa)\b",
     )
-    .ok()
+    .expect("hard-coded pattern")
 });
 
 fn private_ip(ip: IpAddr) -> bool {
@@ -86,11 +88,8 @@ fn forms(secret: &str) -> Vec<String> {
     out
 }
 
-fn replace(re: &LazyLock<Option<Regex>>, text: &str, with: impl Fn(&Captures<'_>) -> String) -> String {
-    match re.as_ref() {
-        Some(r) => r.replace_all(text, |c: &Captures<'_>| with(c)).into_owned(),
-        None => text.to_owned(),
-    }
+fn replace(re: &LazyLock<Regex>, text: &str, with: impl Fn(&Captures<'_>) -> String) -> String {
+    re.replace_all(text, |c: &Captures<'_>| with(c)).into_owned()
 }
 
 impl Scrub {

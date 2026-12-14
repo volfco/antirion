@@ -208,7 +208,7 @@ pub(super) async fn conclude<N: Net>(def: &Def, cx: &StageCx<'_, N>, subject: Su
         }
         Check::ToolPermission(rules) => {
             let Some((body, d)) = subject.body else {
-                return Concluded::pass();
+                return Concluded::failure(def, "tool permission has no body to inspect".to_owned());
             };
             let refused = match cx.stage {
                 GuardStage::Input => rules.refused_declaration(body, d),
@@ -220,7 +220,7 @@ pub(super) async fn conclude<N: Net>(def: &Def, cx: &StageCx<'_, N>, subject: Su
         }
         Check::JsonSchema(j) => {
             let Some((body, d)) = subject.body else {
-                return Concluded::pass();
+                return Concluded::failure(def, "json schema has no body to inspect".to_owned());
             };
             match j.verdict(body, d, cx.request_schema) {
                 Ok(Some((category, detail))) => Concluded::finding_unredactable(def, category, detail),
@@ -239,7 +239,9 @@ async fn networked<N: Net>(def: &Def, cx: &StageCx<'_, N>, subject: Subject<'_>)
         Check::Webhook(hook) => {
             let body = match (hook.body_mode, subject.body) {
                 (true, Some((b, _))) => webhook::body_request(&def.name, cx.stage, cx.facts, b),
-                (true, None) => return Concluded::pass(),
+                (true, None) => {
+                    return Concluded::failure(def, "body-mode webhook has no body to inspect".to_owned());
+                }
                 (false, _) => {
                     let refs: Vec<&Segment> = segs.iter().map(|(_, s)| *s).collect();
                     webhook::request_body(&def.name, cx.stage, cx.facts, &refs)

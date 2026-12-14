@@ -110,6 +110,7 @@ impl Out<'_> {
             }
             Value::Object(o) => {
                 for (k, x) in o {
+                    self.push(SegKind::Content, ptr.to_owned(), k, operator, message);
                     self.leaves(kind, x, &format!("{ptr}/{}", esc(k)), operator, message);
                 }
             }
@@ -769,23 +770,40 @@ pub fn write_back(body: &mut Value, seg: &Segment) {
                 set_ptr(body, outer, &s);
             }
         }
-        Loc::ToolDef { name, desc } => {
-            let Some(n) = body.pointer(name).and_then(Value::as_str).map(str::to_owned) else {
-                return;
-            };
-            if let Some(rest) = seg.text.strip_prefix(&format!("{n}\n")) {
-                if rest.is_empty() && body.pointer(desc).is_none() {
-                    return;
-                }
-                if let Some(slot) = body.pointer_mut(desc) {
-                    *slot = Value::String(rest.to_owned());
-                } else if let Some((parent, _)) = desc.rsplit_once('/')
-                    && let Some(Value::Object(o)) = body.pointer_mut(parent)
-                {
-                    o.insert("description".into(), Value::String(rest.to_owned()));
-                }
-            }
+        Loc::ToolDef { name, desc } => write_tooldef(body, name, desc, &seg.text),
+    }
+}
+
+/// Writes a tool-definition segment back: the whole marker is `name\ndescription`, so a redaction
+/// that touched either side is split at the newline (the name of `name` itself when it changed).
+fn write_tooldef(body: &mut Value, name: &str, desc: &str, text: &str) {
+    let Some(n) = body.pointer(name).and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    if let Some(rest) = text.strip_prefix(&format!("{n}\n")) {
+        if rest.is_empty() && body.pointer(desc).is_none() {
+            return;
         }
+        if let Some(slot) = body.pointer_mut(desc) {
+            *slot = Value::String(rest.to_owned());
+        } else if let Some((parent, _)) = desc.rsplit_once('/')
+            && let Some(Value::Object(o)) = body.pointer_mut(parent)
+        {
+            o.insert("description".into(), Value::String(rest.to_owned()));
+        }
+        return;
+    }
+    let (new_name, new_desc) = match text.split_once('\n') {
+        Some((a, b)) => (Some(a.to_owned()), Some(b.to_owned())),
+        None => (Some(text.to_owned()), None),
+    };
+    if let Some(slot) = body.pointer_mut(name) {
+        *slot = Value::String(new_name.unwrap_or_default());
+    }
+    if let Some(desc) = new_desc
+        && let Some(slot) = body.pointer_mut(&desc)
+    {
+        *slot = Value::String(desc);
     }
 }
 
@@ -828,6 +846,11 @@ mod tests {
                 (SegKind::User, "/messages/1/content/0/text".into(), "u".into()),
                 (SegKind::Assistant, "/messages/2/refusal".into(), "r".into()),
                 (
+                    SegKind::Content,
+                    "/messages/2/tool_calls/0/function/arguments".into(),
+                    "q".into()
+                ),
+                (
                     SegKind::Assistant,
                     "/messages/2/tool_calls/0/function/arguments/q/0".into(),
                     "leaf".into()
@@ -846,9 +869,12 @@ mod tests {
     fn writing_back_a_leaf_keeps_the_arguments_json() {
         let mut body = json!({"choices": [{"message": {"tool_calls": [{"function": {"arguments": "{\"x\":{\"y\":[\"secret\"]}}"}}]}}]});
         let mut segs = output_segments(&body, Dialect::Chat);
-        assert_eq!(segs.len(), 1);
-        segs[0].text = "[X]".into();
-        write_back(&mut body, &segs[0]);
+        let secret = segs
+            .iter_mut()
+            .find(|s| s.text == "secret")
+            .expect("a leaf segment");
+        secret.text = "[X]".into();
+        write_back(&mut body, secret);
         assert_eq!(
             body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
             "{\"x\":{\"y\":[\"[X]\"]}}"
