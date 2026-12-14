@@ -285,6 +285,7 @@ mod tests {
             enabled_before: None,
             scheduled_by: "ada".into(),
             deleted_at_us: None,
+            deleting_at_us: None,
             error: Some("the configuration would be invalid".into()),
         };
         assert_eq!(

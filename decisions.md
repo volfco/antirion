@@ -182,3 +182,12 @@
 - **C-113 clarification** (startup expansion of `${store:...}`): `resolved_string` now reports which pointer failed and points the operator at `${env:}`/`${file:}` for startup-read fields. The full external secret-store resolution happens during snapshot build; that stage was left intact.
 - **Deferred**: per-writer flush budgets in `antirion/src/startup.rs` flush uses the shared task-tracker deadline; drain boundaries otherwise correct. Gated on follow-up per-writer budgets if needed.
 - **Reasoning**: Config errors that silently degrade security parameters are exactly the lane persisting unverified content into a customer's deployment.
+
+## 2026-12-14 — Admin/console verification closed as prior-commit correct behavior
+
+- **C-02** `config:apply` dual-control/governed: source remains caller-labeled but grants no exemption (change_control governs from the candidate document); fixed tests confirm.
+- **C-03** Generic users CRUD `bindings`: `users_bindings_guard` re-checks `may_grant`/`bindable_at`/not-own; fixed earlier.
+- **C-04** Read-only personal tokens: `require_writable`/`call.method != GET` gates all own-mutable paths (`me.rs:70, patch, tokens, change_password`, `mfa.rs handle`).
+- **x-admin-routes** `config:diff` redaction hinges on `change_control::provide` — the `/config:diff` response carries only `base_generation`, `changes` (`op` + redacted `path`/`before`/`after` via `render_changes`) and `static_ignored`. No secret material travels. `include_diffs` defaults true and is bounded to those redacted values.
+- **/status /openapi.json** require no scope mutation; no exposure confirmed.
+- **Reasoning**: No change this batch — verification plus missing test fixture repair only (`deleting_at_us: None`).
