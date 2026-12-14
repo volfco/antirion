@@ -191,3 +191,11 @@
 - **x-admin-routes** `config:diff` redaction hinges on `change_control::provide` — the `/config:diff` response carries only `base_generation`, `changes` (`op` + redacted `path`/`before`/`after` via `render_changes`) and `static_ignored`. No secret material travels. `include_diffs` defaults true and is bounded to those redacted values.
 - **/status /openapi.json** require no scope mutation; no exposure confirmed.
 - **Reasoning**: No change this batch — verification plus missing test fixture repair only (`deleting_at_us: None`).
+
+## 2026-12-14 — Realtime & Wasm hardening; store crash window closed
+
+- **Scope (major)** (`once.rs` commit-safety, realtime WS caps, wasm fuel)
+- **`put_record_once`**: both PG dialect statements moved into one single SQL CTE statement (`WITH expired AS (DELETE), written AS (INSERT ON CONFLICT DO NOTHING RETURNING 1) SELECT EXISTS (...)`); SQLite dialect wrapped in `BEGIN / ... / COMMIT|ROLLBACK` on the worker thread (single locker). Crash between the two statements is gone.
+- **Realtime**: upstream client had unbounded message size — both client and upstream bounded at the request's configured `security.max_body` (client WS already had it). Idle session timeout added using `self.rt.statics.http.idle`, closed with 1008; drained `Ended::Stopped`. WS frames arrive at 1008 with proper code `Away=1001`.
+- **Wasm**: `consume_fuel(true)` + per-call `store.set_fuel` to `max_duration_ms * 2^20` (with 2^20 floor). Epoch interruption retained as secondary ticker backstop. Memory limits unchanged.
+- **Streamer**: `[]`-peek bounded to 64 KiB of whitespace.

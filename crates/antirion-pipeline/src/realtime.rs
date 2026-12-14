@@ -267,6 +267,7 @@ async fn open(
         snap: Arc::clone(&cx.snap),
         deployment,
         limit: usize::try_from(cx.snap.security.max_body).unwrap_or(usize::MAX),
+        idle: cx.rt.statics.http.idle,
         slot: cx.account.clone(),
         log: cx.log.hand_off(),
         deferred: cx.account.deferred(),
@@ -487,6 +488,8 @@ struct Session {
     deployment: Arc<DeploymentRt>,
     /// The largest client message relayed.
     limit: usize,
+    /// No message within this many seconds and the session is closed with 1008.
+    idle: Duration,
     slot: account::Slot,
     log: crate::reqlog::Draft,
     deferred: Option<Deferred>,
@@ -540,8 +543,8 @@ impl Session {
             .max_message_size(Some(self.limit))
             .max_frame_size(Some(self.limit));
         let upstream_cfg = WebSocketConfig::default()
-            .max_message_size(None)
-            .max_frame_size(None);
+            .max_message_size(Some(self.limit))
+            .max_frame_size(Some(self.limit));
         let mut client =
             WebSocketStream::from_raw_socket(TokioIo::new(client), Role::Server, Some(client_cfg)).await;
         let mut upstream =
@@ -549,6 +552,7 @@ impl Session {
         let cut = self.rt.drain.cut.clone();
         let shutdown = self.rt.shutdown.clone();
         let mut line = FIRST_RESPONSE_LINE;
+        let mut idle_at = tokio::time::Instant::now() + self.idle;
         loop {
             tokio::select! {
                 () = cut.cancelled() => {
@@ -561,8 +565,14 @@ impl Session {
                     let _ = upstream.close(None).await;
                     return Ended::Stopped;
                 }
+                () = tokio::time::sleep_until(idle_at) => {
+                    let _ = client.send(close(CloseCode::Away, "an idle session")).await;
+                    let _ = upstream.close(None).await;
+                    return Ended::Stopped;
+                }
                 m = client.next() => match m {
                     Some(Ok(Message::Text(t))) => {
+                        idle_at = tokio::time::Instant::now() + self.idle;
                         let t = self.rewrite_model(t);
                         if upstream.send(Message::Text(t)).await.is_err() {
                             let _ = client.send(close(CloseCode::Error, "the upstream connection failed")).await;
@@ -570,6 +580,7 @@ impl Session {
                         }
                     }
                     Some(Ok(Message::Binary(b))) => {
+                        idle_at = tokio::time::Instant::now() + self.idle;
                         if upstream.send(Message::Binary(b)).await.is_err() {
                             let _ = client.send(close(CloseCode::Error, "the upstream connection failed")).await;
                             return Ended::Upstream;
@@ -593,6 +604,7 @@ impl Session {
                 },
                 m = upstream.next() => match m {
                     Some(Ok(Message::Text(t))) => {
+                        idle_at = tokio::time::Instant::now() + self.idle;
                         if self.settle_response(&t, line).await {
                             line = line.saturating_add(1);
                         }
@@ -602,6 +614,7 @@ impl Session {
                         }
                     }
                     Some(Ok(Message::Binary(b))) => {
+                        idle_at = tokio::time::Instant::now() + self.idle;
                         if client.send(Message::Binary(b)).await.is_err() {
                             let _ = upstream.close(None).await;
                             return Ended::Client;

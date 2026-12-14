@@ -33,6 +33,9 @@ pub const TICK: Duration = Duration::from_millis(1);
 const INTERFACE: &str = "antirion:extension/handler@1.0.0";
 const DEFAULT_MEMORY: usize = 64 << 20;
 const DEFAULT_DURATION: Duration = Duration::from_millis(5);
+/// Fuel charged per millisecond of a call. Wasmtime charges about one fuel unit per instruction, but
+/// no per-instruction estimate is real; this is an upper bound, with epoch interruption behind it.
+const FUEL_PER_MS: u64 = 1 << 20;
 /// Compiled components kept beyond this many are dropped.
 const MAX_COMPILED: usize = 64;
 
@@ -62,6 +65,13 @@ impl Source {
                 .and_then(antirion_config::scalar::parse_duration)
                 .unwrap_or(DEFAULT_DURATION),
         }
+    }
+
+    /// The fuel a call may burn before it is interrupted: one million units per millisecond of its
+    /// time limit, rounded up, with a million unit floor.
+    fn fuel(&self) -> u64 {
+        let ms = u64::try_from(self.max_duration.as_millis()).unwrap_or(u64::MAX);
+        ms.saturating_mul(FUEL_PER_MS).max(FUEL_PER_MS)
     }
 
     /// The epoch ticks a call may run: its time limit, rounded up, plus the tick in progress.
@@ -154,7 +164,10 @@ fn engine() -> Result<&'static Engine, LoadError> {
     ENGINE
         .get_or_init(|| {
             let mut config = Config::new();
-            config.wasm_component_model(true).epoch_interruption(true);
+            config
+                .wasm_component_model(true)
+                .epoch_interruption(true)
+                .consume_fuel(true);
             Engine::new(&config).map_err(|e| e.to_string())
         })
         .as_ref()
@@ -307,6 +320,9 @@ impl Module {
         store.limiter(|h| &mut h.limits);
         store.set_epoch_deadline(self.source.ticks());
         store.epoch_deadline_trap();
+        store
+            .set_fuel(self.source.fuel())
+            .map_err(|e| Failure::new(e.to_string()))?;
         let instance = loaded
             .pre
             .instantiate_async(&mut store)

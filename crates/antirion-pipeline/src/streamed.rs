@@ -338,6 +338,9 @@ const NDJSON: &str = "application/x-ndjson";
 /// Whether a JSON answer to a stream request is a streamed JSON array (its first byte that is not
 /// whitespace is `[`), and the body with the bytes read put back. Waits under the stream's first
 /// timers and the client.
+/// Bytes peeked over while skipping leading whitespace before the first content byte.
+const PEEK_LIMIT: usize = 64 * 1024;
+
 pub(crate) async fn peek(
     a: &Attempt<'_>,
     first_at: Option<(tokio::time::Instant, antirion_resilience::TimerKind)>,
@@ -345,6 +348,7 @@ pub(crate) async fn peek(
 ) -> Result<(bool, InboundBody), Failure> {
     let mut stream = body.into_data_stream();
     let mut seen: Vec<Result<bytes::Bytes, antirion_egress::BodyError>> = Vec::new();
+    let mut peeked = 0usize;
     let far = tokio::time::Instant::now() + std::time::Duration::from_secs(86_400 * 365);
     let (fire_at, kind) = first_at.unwrap_or((far, antirion_resilience::TimerKind::Ttft));
     let first = loop {
@@ -357,10 +361,14 @@ pub(crate) async fn peek(
         };
         match next {
             Some(Ok(chunk)) => {
+                peeked = peeked.saturating_add(chunk.len());
                 let lead = chunk.iter().find(|b| !b.is_ascii_whitespace()).copied();
                 seen.push(Ok(chunk));
                 if lead.is_some() {
                     break lead;
+                }
+                if peeked >= PEEK_LIMIT {
+                    break None;
                 }
             }
             Some(Err(e)) => {
