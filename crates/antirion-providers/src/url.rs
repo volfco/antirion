@@ -12,12 +12,19 @@ pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
-/// The model id as one path segment.
+/// The model id as one path segment. A bare `.` or `..` would survive
+/// encoding as a dot segment, so its dots are encoded.
 pub(crate) fn segment(model: &str) -> String {
+    if matches!(model, "." | "..") {
+        return "%2E".repeat(model.len());
+    }
     uri_encode(model)
 }
 
 fn workers_ai_segment(s: &str) -> String {
+    if matches!(s, "." | "..") {
+        return "%2E".repeat(s.len());
+    }
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'@') {
@@ -86,6 +93,11 @@ mod tests {
         );
         assert_eq!(segment("anthropic.claude-v1:0"), "anthropic.claude-v1%3A0");
         assert_eq!(segment("arn:aws:x/y"), "arn%3Aaws%3Ax%2Fy");
+        assert_eq!(segment("."), "%2E");
+        assert_eq!(segment(".."), "%2E%2E");
+        assert_eq!(segment("a..b"), "a..b");
+        assert_eq!(workers_ai_model_path(".."), "%2E%2E");
+        assert_eq!(workers_ai_model_path("@cf/../x"), "@cf/%2E%2E/x");
         assert_eq!(
             workers_ai_model_path("@cf/cloudflare/clef-flash"),
             "@cf/cloudflare/clef-flash"

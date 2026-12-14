@@ -69,10 +69,20 @@ fn number(h: &HeaderMap, name: &str) -> Option<u64> {
     header(h, name).and_then(|v| v.parse().ok())
 }
 
+/// Seconds as a duration. `None` for a negative, non-finite or overflowing value:
+/// `Duration::from_secs_f64` panics on those, and the header is upstream-controlled.
+fn secs_duration(secs: f64) -> Option<Duration> {
+    if secs >= 0.0 && secs.is_finite() {
+        Duration::try_from_secs_f64(secs).ok()
+    } else {
+        None
+    }
+}
+
 /// A reset given as a duration (`1s`, `6m0s`, `20ms`, `1h2m3.5s`, or bare seconds).
 fn duration(s: &str) -> Option<Duration> {
     if let Ok(secs) = s.parse::<f64>() {
-        return (secs >= 0.0).then(|| Duration::from_secs_f64(secs));
+        return secs_duration(secs);
     }
     let mut total = 0.0;
     let mut num = String::new();
@@ -95,7 +105,7 @@ fn duration(s: &str) -> Option<Duration> {
         total += num.parse::<f64>().ok()? * unit;
         num.clear();
     }
-    (num.is_empty() && total >= 0.0).then(|| Duration::from_secs_f64(total))
+    num.is_empty().then(|| secs_duration(total)).flatten()
 }
 
 /// A reset given as an RFC 3339 time or as a duration from now.
@@ -228,6 +238,18 @@ mod tests {
         assert!(read(&HeaderMap::new(), now).is_none());
         assert_eq!(duration("20ms"), Some(Duration::from_millis(20)));
         assert_eq!(duration("1h2m3s"), Some(Duration::from_secs(3723)));
+        // Upstream-controlled values must not panic `from_secs_f64`.
+        for bad in [
+            "inf",
+            "-inf",
+            "NaN",
+            "1e999",
+            "1e30",
+            "-5",
+            "999999999999999999999h",
+        ] {
+            assert_eq!(duration(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -155,7 +155,8 @@ pub const SINGLETONS: &[SingletonDef] = &[
     },
     SingletonDef {
         name: "observability",
-        nested: &[],
+        // The `alerts/rules` and `alerts/channels` collections live under `alerts`.
+        nested: &["alerts"],
     },
     SingletonDef {
         name: "mcp",
@@ -327,6 +328,28 @@ mod tests {
         assert_eq!(singleton_value(&doc, s), Some(json!({"session": {"x": 1}})));
         set_singleton(&mut doc, s, Some(json!({"other": 2})));
         assert_eq!(doc, json!({"mcp": {"servers": {"s": {}}, "other": 2}}));
+    }
+
+    #[test]
+    fn replacing_observability_settings_preserves_alerts() {
+        let mut doc = json!({
+            "observability": {
+                "retention": {"days": 30},
+                "alerts": {"rules": {"r": {}}, "channels": {"c": {}}}
+            }
+        });
+        let s = singleton("observability").unwrap();
+        assert_eq!(singleton_value(&doc, s), Some(json!({"retention": {"days": 30}})));
+        set_singleton(&mut doc, s, Some(json!({"retention": {"days": 7}})));
+        assert_eq!(
+            doc,
+            json!({
+                "observability": {
+                    "retention": {"days": 7},
+                    "alerts": {"rules": {"r": {}}, "channels": {"c": {}}}
+                }
+            })
+        );
     }
 
     #[test]

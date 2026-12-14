@@ -50,6 +50,27 @@ pub(super) fn default_model(cx: &Ctx, endpoint: &Endpoint) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A model id with a `.`/`..` segment or an empty segment (a leading, trailing or
+/// repeated `/`). Other `/` uses stand: Workers AI `@cf/meta/...` and
+/// `models/...` passthrough names have plain segments.
+pub(crate) fn bad_model_id(m: &str) -> bool {
+    m.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+}
+
+/// The 400 for a model id `bad_model_id` rejects.
+pub(crate) fn check_model_id(m: &str) -> Result<(), GatewayError> {
+    if bad_model_id(m) {
+        return Err(GatewayError::with_reason(
+            reasons::INVALID_VALUE,
+            Stage::Parse,
+            Message::Fixed("model must not contain a '.' or '..' path segment or an empty segment."),
+        )
+        .param("model")
+        .openai_code("invalid_value"));
+    }
+    Ok(())
+}
+
 /// The model the request names, and whether the body had no `model` (a default was used).
 pub(super) fn requested_model(
     cx: &Ctx,
@@ -67,8 +88,14 @@ pub(super) fn requested_model(
         );
     let path_model = endpoint.path_param.clone().filter(|_| native || legacy);
     match (path_model, parsed.model()) {
-        (Some(m), ModelField::Missing) if legacy => Ok((m, true)),
-        (Some(m), _) => Ok((m, false)),
+        (Some(m), ModelField::Missing) if legacy => {
+            check_model_id(&m)?;
+            Ok((m, true))
+        }
+        (Some(m), _) => {
+            check_model_id(&m)?;
+            Ok((m, false))
+        }
         (_, ModelField::Name(m)) if m.trim().is_empty() => Err(GatewayError::with_reason(
             reasons::INVALID_VALUE,
             Stage::Parse,
@@ -76,7 +103,10 @@ pub(super) fn requested_model(
         )
         .param("model")
         .openai_code("invalid_value")),
-        (_, ModelField::Name(m)) => Ok((m.clone(), false)),
+        (_, ModelField::Name(m)) => {
+            check_model_id(m)?;
+            Ok((m.clone(), false))
+        }
         (_, ModelField::Missing) => default_model(cx, endpoint)
             .map(|m| (m, true))
             .ok_or_else(missing_model),
@@ -179,4 +209,39 @@ pub(crate) fn resolution(
             known: vec![Arc::clone(d)],
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_and_empty_segments_are_bad_model_ids() {
+        for bad in [
+            ".",
+            "..",
+            "a/../b",
+            "./a",
+            "a/./b",
+            "/a",
+            "a/",
+            "a//b",
+            "",
+            "models/..",
+        ] {
+            assert!(bad_model_id(bad), "{bad}");
+            assert!(check_model_id(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "gpt-4o",
+            "anthropic.claude-v1:0",
+            "a..b",
+            "@cf/meta/llama-3.1-8b-instruct",
+            "models/gemini-2.0-flash",
+            "tunedModels/abc",
+        ] {
+            assert!(!bad_model_id(good), "{good}");
+            assert!(check_model_id(good).is_ok(), "{good}");
+        }
+    }
 }

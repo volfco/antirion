@@ -9,6 +9,22 @@ use http::{HeaderMap, Method, Uri};
 
 use crate::{BuildError, DeploymentRt, UpstreamAuth};
 
+/// Wait for a passthrough answer's head. No timeout is exposed on
+/// `ProviderRt` or the egress policy. The pipeline's mount timers bound the
+/// head wait and the streamed body against the resilience policy and the
+/// client's read timeout, so this bound only stops a stalled egress wait
+/// from holding the request for ever; it stays long for streaming mounts.
+const PASSTHROUGH_RESPONSE_TIMEOUT: Duration = Duration::from_secs(86_400 * 365);
+
+/// A `.`/`..` segment in `path`, percent-encoded dots included. Such a
+/// segment would let the joined URL escape the provider base.
+fn has_dot_segment(path: &str) -> bool {
+    path.split('/').any(|seg| {
+        let seg = seg.replace("%2e", ".").replace("%2E", ".");
+        matches!(seg.as_str(), "." | "..")
+    })
+}
+
 /// What a passthrough request forwards.
 #[derive(Debug)]
 pub struct Forward<'a> {
@@ -52,6 +68,9 @@ impl DeploymentRt {
         if let UpstreamAuth::Unsupported(_) = p.auth {
             return Err(BuildError::Unsupported);
         }
+        if has_dot_segment(f.path) {
+            return Err(BuildError::InvalidUrl);
+        }
         let uri: Uri = url(&self.base()?, f.path, f.query)
             .parse()
             .map_err(|_| BuildError::InvalidUrl)?;
@@ -67,7 +86,7 @@ impl DeploymentRt {
             uri,
             headers,
             body: f.body,
-            response_timeout: Duration::from_secs(86_400 * 365),
+            response_timeout: PASSTHROUGH_RESPONSE_TIMEOUT,
             connect_timeout: f.connect_timeout,
             fresh_connection: false,
             trust: TrustClass::Operator,
@@ -80,7 +99,17 @@ impl DeploymentRt {
 
 #[cfg(test)]
 mod tests {
-    use super::url;
+    use super::{has_dot_segment, url};
+
+    #[test]
+    fn dot_segments_are_rejected() {
+        for bad in ["/v1/../x", "/./x", "/v1/%2e%2e/x", "/v1/%2E./x", ".."] {
+            assert!(has_dot_segment(bad), "{bad}");
+        }
+        for good in ["", "/v1/files", "/v1/a..b", "/v1/%252e%252e"] {
+            assert!(!has_dot_segment(good), "{good}");
+        }
+    }
 
     #[test]
     fn a_leading_v1_is_not_repeated() {

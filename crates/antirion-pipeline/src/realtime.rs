@@ -161,7 +161,10 @@ async fn open(
     let key = Arc::clone(&auth.key);
     cx.log.stage(Stage::Resolve);
     let requested = match query_param(parts, "model").filter(|m| !m.trim().is_empty()) {
-        Some(m) => m,
+        Some(m) => {
+            crate::infer::model::check_model_id(&m)?;
+            m
+        }
         None => cx
             .snap
             .config

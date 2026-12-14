@@ -48,6 +48,15 @@ fn below<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     (rest.is_empty() || rest.starts_with('/')).then_some(rest)
 }
 
+/// A `.`/`..` segment in the path below a mount, percent-encoded dots included.
+/// Joined raw onto the provider base, it would escape the mount's subtree.
+fn has_dot_segment(path: &str) -> bool {
+    path.split('/').any(|seg| {
+        let seg = seg.replace("%2e", ".").replace("%2E", ".");
+        matches!(seg.as_str(), "." | "..")
+    })
+}
+
 /// The mount whose prefix `path` falls under.
 pub(crate) fn matched(api: Option<&Value>, path: &str) -> Option<Matched> {
     let mounts = api?.get("passthrough")?.as_object()?;
@@ -151,6 +160,15 @@ async fn forward(
     if !allowed(&provider.name, &lists) {
         return Err(crate::authorize::no_allowed_deployment());
     }
+    let prefix = prefix_of(&mount).unwrap_or_default();
+    let path = below(parts.uri.path(), prefix).unwrap_or_default();
+    if has_dot_segment(path) {
+        return Err(GatewayError::with_reason(
+            crate::reasons::INVALID_VALUE,
+            Stage::Parse,
+            Message::Fixed("The passthrough path must not contain a '.' or '..' segment."),
+        ));
+    }
     cx.log.update(|r| r.route = Some(format!("passthrough:{name}")));
     let empty = Bytes::from_static(b"{}");
     let skim = antirion_json::skim(&empty, &antirion_json::JsonLimits::default())
@@ -187,8 +205,6 @@ async fn forward(
     )
     .await
     .map_err(|_| crate::accept::too_large(Stage::Parse))?;
-    let prefix = prefix_of(&mount).unwrap_or_default();
-    let path = below(parts.uri.path(), prefix).unwrap_or_default();
     let caps = snap
         .config
         .doc
@@ -357,5 +373,16 @@ mod tests {
         assert!(matched(Some(&api), "/pt/openai").is_some());
         assert!(matched(Some(&api), "/pt/openaix/v1").is_none());
         assert_eq!(below("/pt/openai/v1/x", "/pt/openai"), Some("/v1/x"));
+    }
+
+    #[test]
+    fn dot_segments_below_a_mount_are_rejected() {
+        for bad in ["/../secret", "/v1/./x", "/v1/%2e%2e/x", ".."] {
+            assert!(has_dot_segment(bad), "{bad}");
+        }
+        for good in ["", "/v1/files", "/v1/a..b"] {
+            assert!(!has_dot_segment(good), "{good}");
+        }
+        assert_eq!(below("/pt/openai/../secret", "/pt/openai"), Some("/../secret"));
     }
 }

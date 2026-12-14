@@ -5,6 +5,7 @@
 - `ADVERSARIAL-REVIEW.md` remains untracked (user choice).
 - Verified landed: all CRITICAL items C-01…C-07, the authN/authZ hardening batch, the egress/MCP/PG/SMTP hardening batch. Regression tests landed with them.
 - Task order for the remaining findings: highest impact first (user decision, 2026-12-13).
+- Batch 1 of adversarial-review residuals (2026-12-14, uncommitted on `e9b9991`): headroom panic, YAML depth/alias order, observability singleton, model-id and passthrough dot segments. See `decisions.md` 2026-12-14 entry. Tests: `antirion-providers`, `antirion-config`, `antirion-pipeline` pass.
 
 ## Task list (todo tool)
 1. Reconcile process gaps (done: console drawer test+decisions commit, decisions.md entries 2026-12-13)

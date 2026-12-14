@@ -13,6 +13,11 @@ use crate::DocPath;
 /// Upper bound on the number of values a document may expand to through aliases.
 const MAX_NODES: usize = 1_000_000;
 
+/// Upper bound on nesting depth, as on the JSON path (`JsonLimits::default`).
+/// The count bound runs only after children return, so depth needs its own cap
+/// before the recursion descends.
+const MAX_DEPTH: usize = 128;
+
 #[derive(Debug)]
 pub(crate) struct YamlError {
     pub(crate) path: DocPath,
@@ -35,6 +40,8 @@ type Item<'a> = Result<(Event<'a>, Span), ScanError>;
 struct Builder<'a> {
     events: Parser<'a, saphyr_parser::StrInput<'a>>,
     anchors: HashMap<usize, Value>,
+    /// Expanded size of each anchor, so an alias is counted before it is cloned.
+    anchor_sizes: HashMap<usize, usize>,
     nodes: usize,
 }
 
@@ -43,6 +50,7 @@ pub(crate) fn to_json(text: &str) -> Result<Value, YamlError> {
     let mut b = Builder {
         events: Parser::new_from_str(text),
         anchors: HashMap::new(),
+        anchor_sizes: HashMap::new(),
         nodes: 0,
     };
     let root = DocPath::root();
@@ -54,7 +62,7 @@ pub(crate) fn to_json(text: &str) -> Result<Value, YamlError> {
         (Event::StreamEnd, _) => return Ok(Value::Null),
         (Event::DocumentStart(_), _) => {
             let (ev, span) = b.next(&root)?;
-            b.node(ev, span, &root)?
+            b.node(ev, span, &root, 0)?
         }
         _ => return Err(YamlError::at(&root, "malformed YAML stream")),
     };
@@ -97,7 +105,10 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn node(&mut self, ev: Event<'a>, span: Span, path: &DocPath) -> Result<Value, YamlError> {
+    fn node(&mut self, ev: Event<'a>, span: Span, path: &DocPath, depth: usize) -> Result<Value, YamlError> {
+        if depth > MAX_DEPTH {
+            return Err(YamlError::at(path, "the document is nested too deeply"));
+        }
         match ev {
             Event::Scalar(text, style, anchor, tag) => {
                 check_tag(tag.as_deref(), path, span)?;
@@ -125,7 +136,7 @@ impl<'a> Builder<'a> {
                         break;
                     }
                     let item_path = path.index(items.len());
-                    items.push(self.node(ev, span, &item_path)?);
+                    items.push(self.node(ev, span, &item_path, depth + 1)?);
                 }
                 self.count(1, path)?;
                 let v = Value::Array(items);
@@ -134,16 +145,24 @@ impl<'a> Builder<'a> {
             }
             Event::MappingStart(anchor, tag) => {
                 check_tag(tag.as_deref(), path, span)?;
-                let v = Value::Object(self.mapping(path)?);
+                let v = Value::Object(self.mapping(path, depth)?);
                 self.count(1, path)?;
                 self.remember(anchor, &v);
                 Ok(v)
             }
             Event::Alias(id) => {
+                // Count the expansion from the recorded anchor size before
+                // cloning: the clone is the expansion being bounded.
+                let Some(size) = self.anchor_sizes.get(&id).copied() else {
+                    return Err(YamlError::at(
+                        path,
+                        format!("unknown alias at line {}", span.start.line()),
+                    ));
+                };
+                self.count(size, path)?;
                 let v = self.anchors.get(&id).cloned().ok_or_else(|| {
                     YamlError::at(path, format!("unknown alias at line {}", span.start.line()))
                 })?;
-                self.count(size_of_value(&v), path)?;
                 Ok(v)
             }
             _ => Err(YamlError::at(
@@ -153,7 +172,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn mapping(&mut self, path: &DocPath) -> Result<Map<String, Value>, YamlError> {
+    fn mapping(&mut self, path: &DocPath, depth: usize) -> Result<Map<String, Value>, YamlError> {
         let mut out = Map::new();
         let mut lines: HashMap<String, usize> = HashMap::new();
         let mut merged: Vec<Map<String, Value>> = Vec::new();
@@ -176,7 +195,7 @@ impl<'a> Builder<'a> {
             let line = span.start.line();
             let (vev, vspan) = self.next(path)?;
             if merge {
-                let source = self.node(vev, vspan, path)?;
+                let source = self.node(vev, vspan, path, depth + 1)?;
                 match source {
                     Value::Object(m) => merged.push(m),
                     Value::Array(items) => {
@@ -210,7 +229,7 @@ impl<'a> Builder<'a> {
                 });
             }
             lines.insert(key.clone(), line);
-            let value = self.node(vev, vspan, &key_path)?;
+            let value = self.node(vev, vspan, &key_path, depth + 1)?;
             out.insert(key, value);
         }
         for source in merged {
@@ -223,6 +242,7 @@ impl<'a> Builder<'a> {
 
     fn remember(&mut self, anchor: usize, v: &Value) {
         if anchor != 0 {
+            self.anchor_sizes.insert(anchor, size_of_value(v));
             self.anchors.insert(anchor, v.clone());
         }
     }
@@ -379,6 +399,16 @@ mod tests {
             doc.push_str(&format!("a{i}: &a{i} [{}]\n", vec![prev; 10].join(", ")));
         }
         assert!(to_json(&doc).is_err());
+    }
+
+    #[test]
+    fn nesting_deeper_than_the_cap_is_an_error_at_the_path() {
+        let deep = format!("x: {}1{}", "[".repeat(200), "]".repeat(200));
+        let err = to_json(&deep).unwrap_err();
+        assert!(err.message.contains("too deeply"), "{}", err.message);
+        assert!(err.path.to_string().starts_with("x"), "{}", err.path);
+        let shallow = format!("x: {}1{}", "[".repeat(50), "]".repeat(50));
+        assert!(to_json(&shallow).is_ok());
     }
 
     #[test]
