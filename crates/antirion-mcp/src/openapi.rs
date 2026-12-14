@@ -383,6 +383,19 @@ impl OpenApi {
     }
 }
 
+/// Percent-encodes a path parameter value. A value of exactly `.` or `..` has its dots
+/// encoded too: left bare they form dot segments that proxies and upstreams normalize,
+/// letting a tool argument traverse out of the operation's path.
+fn encode_segment(s: &str) -> String {
+    if s == "." {
+        return "%2E".to_owned();
+    }
+    if s == ".." {
+        return "%2E%2E".to_owned();
+    }
+    encode(s)
+}
+
 /// Percent-encodes everything outside the RFC 3986 unreserved set.
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -418,7 +431,7 @@ impl Operation {
         for p in &self.params {
             let Some(v) = args.get(&p.name) else { continue };
             match p.at {
-                In::Path => path = path.replace(&format!("{{{}}}", p.name), &encode(&text_of(v))),
+                In::Path => path = path.replace(&format!("{{{}}}", p.name), &encode_segment(&text_of(v))),
                 In::Query => match v {
                     Value::Array(items) => {
                         for i in items {
@@ -444,13 +457,22 @@ impl Operation {
             }
             None => Bytes::new(),
         };
+        if !path.starts_with('/') || path.starts_with("//") {
+            return Err(UpError::Rejected);
+        }
         let base = server.url.to_string();
         let mut url = format!("{}{path}", base.trim_end_matches('/'));
         if !query.is_empty() {
             url.push(if url.contains('?') { '&' } else { '?' });
             url.push_str(&query.join("&"));
         }
-        let uri = url.parse().map_err(|_| UpError::Rejected)?;
+        let uri: Uri = url.parse().map_err(|_| UpError::Rejected)?;
+        // The concatenated URL must still name the configured server: a document path (or a
+        // base ending inside the authority) could otherwise smuggle `@other-host` userinfo in
+        // and send this server's credentials to a foreign origin.
+        if uri.scheme_str() != server.url.scheme_str() || uri.authority() != server.url.authority() {
+            return Err(UpError::Rejected);
+        }
         Ok((uri, headers, body))
     }
 }
@@ -522,6 +544,38 @@ components:
         assert_eq!(create.tool["inputSchema"]["required"], json!(["body"]));
         assert_eq!(create.tool["inputSchema"]["properties"]["body"]["type"], "object");
         assert!(create.tool.get("outputSchema").is_none());
+    }
+
+    #[test]
+    fn request_urls_stay_on_the_configured_origin_and_dot_segments() {
+        let doc = json!({"mcp": {"servers": {"a": {
+            "transport": "openapi", "url": "http://api.example.com",
+            "openapi": {"spec": DOC}
+        }}}});
+        let snap = crate::compile::compile(&doc).unwrap();
+        let server = &snap.servers["a"];
+        let api = OpenApi::parse(DOC, &all()).unwrap();
+        let get = &api.operations[0];
+        let args = |id: &str| {
+            let mut m = serde_json::Map::new();
+            m.insert("id".into(), json!(id));
+            m
+        };
+        // Ordinary values pass through on the configured origin.
+        let (uri, _, _) = get.request(server, &args("42")).unwrap();
+        assert_eq!(uri.to_string(), "http://api.example.com/users/42");
+        // Dot segments from tool arguments are encoded, not traversable.
+        let (uri, _, _) = get.request(server, &args("..")).unwrap();
+        assert_eq!(uri.to_string(), "http://api.example.com/users/%2E%2E");
+        let (uri, _, _) = get.request(server, &args(".")).unwrap();
+        assert_eq!(uri.to_string(), "http://api.example.com/users/%2E");
+        // A hostile document path trying to smuggle a foreign authority is refused.
+        let mut hostile = get.clone();
+        hostile.path = "@evil.example/users/{id}".into();
+        assert!(hostile.request(server, &args("42")).is_err());
+        let mut hostile = get.clone();
+        hostile.path = "//evil.example/users/{id}".into();
+        assert!(hostile.request(server, &args("42")).is_err());
     }
 
     #[test]
