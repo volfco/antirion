@@ -559,7 +559,15 @@ async fn pipeline(
     let diverted_known;
     let (known, servable): (&[Arc<DeploymentRt>], Vec<&Arc<DeploymentRt>>) = match input.divert {
         Some(to) => {
+            // A divert retargets the request after the key's own checks ran on the requested
+            // model. Re-running them on the target keeps a guardrail from becoming a way around
+            // the key's model allow-list or a model's lifecycle gates.
+            if !authorize::model_allowed(&levels, &to) {
+                return Err(authorize::model_not_allowed(&to));
+            }
             let resolved = snap.routing.resolve(&to).ok_or_else(|| unserved(endpoint, &to))?;
+            cx.extra_headers =
+                authorize::lifecycle(&Target::Model(Box::new(resolved.clone())), key, &to, cx.rt.now())?;
             let next = resolution(&snap, &to, &Target::Model(Box::new(resolved.clone())))?;
             target = Target::Model(Box::new(resolved));
             model_name = next.model_name;
