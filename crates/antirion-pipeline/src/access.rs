@@ -155,14 +155,36 @@ fn verdict(status: u16, answer: &[u8]) -> Option<Verdict> {
     ))
 }
 
-async fn external(cx: &Ctx, s: &Subject<'_>, hook: &ExternalAuthz) -> Result<(), GatewayError> {
-    let cache_key = AuthzKey {
+/// The cache identity of a hook call: besides the obvious fields, a digest of everything else
+/// the hook is told (end user, client IP, tags, claims, sent headers), so an answer given for
+/// one subject is never replayed for another subject of the same key. `request_id` is excluded:
+/// it differs on every call without changing the decision.
+fn cache_key(s: &Subject<'_>, hook: &ExternalAuthz, payload: &Value) -> AuthzKey {
+    use sha2::{Digest, Sha256};
+
+    let mut subject = payload.clone();
+    if let Some(o) = subject.as_object_mut() {
+        o.remove("request_id");
+    }
+    let digest = Sha256::digest(serde_json::to_vec(&subject).unwrap_or_default());
+    let mut subject_hex = String::with_capacity(64);
+    for b in digest.iter() {
+        subject_hex.push(char::from_digit(u32::from(b >> 4), 16).unwrap_or('0'));
+        subject_hex.push(char::from_digit(u32::from(b & 0xf), 16).unwrap_or('0'));
+    }
+    AuthzKey {
         url: hook.url.clone(),
         key: s.auth.key.uid,
         method: s.parts.method.as_str().to_owned(),
         path: s.parts.uri.path().to_owned(),
         model: s.model.to_owned(),
-    };
+        subject: subject_hex,
+    }
+}
+
+async fn external(cx: &Ctx, s: &Subject<'_>, hook: &ExternalAuthz) -> Result<(), GatewayError> {
+    let payload = body(cx, s, hook);
+    let cache_key = cache_key(s, hook, &payload);
     let cache = &cx.rt.state.access.authz;
     let found = match cache.get(&cache_key, cx.rt.now()) {
         Some(v) => Some(v),
@@ -170,7 +192,7 @@ async fn external(cx: &Ctx, s: &Subject<'_>, hook: &ExternalAuthz) -> Result<(),
             let post = crate::external::Post {
                 url: &hook.url,
                 headers: http::HeaderMap::new(),
-                body: serde_json::to_vec(&body(cx, s, hook)).unwrap_or_default(),
+                body: serde_json::to_vec(&payload).unwrap_or_default(),
                 timeout: hook.timeout,
                 max: MAX_ANSWER,
             };

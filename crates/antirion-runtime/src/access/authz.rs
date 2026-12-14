@@ -1,6 +1,8 @@
 //! `auth.external_authz`: the hook's settings and the node's cache of its answers. Allow and deny
-//! answers are kept for their TTLs per `(hook, key, method, path, model)`; errors never are.
-
+//! answers are kept for their TTLs per `(hook, key, method, path, model, subject digest)`; errors
+//! never are. The subject digest covers everything else the hook is told about a request
+/// (end user, client IP, tags, claims, sent headers), so one caller's answer cannot replay for
+/// another subject of the same key.
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -67,6 +69,9 @@ pub struct AuthzKey {
     pub method: String,
     pub path: String,
     pub model: String,
+    /// Digest of the rest of the hook's request body (end user, client IP, tags, claims, sent
+    /// headers). Two requests sharing a key but not a subject digest never share an answer.
+    pub subject: String,
 }
 
 /// Cached answers of the hook.
@@ -128,6 +133,7 @@ mod tests {
             method: "POST".into(),
             path: "/v1/chat/completions".into(),
             model: "m".into(),
+            subject: "s".into(),
         };
         cache.put(key.clone(), Verdict::Allow, &hook, UtcMicros(0));
         assert_eq!(cache.get(&key, UtcMicros(1)), None);
@@ -137,5 +143,28 @@ mod tests {
             Some(Verdict::Deny("no".into()))
         );
         assert_eq!(cache.get(&key, UtcMicros(10_000_000)), None);
+    }
+
+    #[test]
+    fn answers_are_not_shared_across_subjects() {
+        // Same hook, key, method, path and model — but a different subject digest (another end
+        // user, IP, tags, claims or sent headers): no hit.
+        let hook = ExternalAuthz::of(&json!({"url": "https://authz.example/", "allow_ttl": "60s"})).unwrap();
+        let cache = AuthzCache::default();
+        let base = AuthzKey {
+            url: hook.url.clone(),
+            key: ResourceUid(1),
+            method: "POST".into(),
+            path: "/v1/chat/completions".into(),
+            model: "m".into(),
+            subject: "subject-a".into(),
+        };
+        cache.put(base.clone(), Verdict::Allow, &hook, UtcMicros(0));
+        assert_eq!(cache.get(&base, UtcMicros(1)), Some(Verdict::Allow));
+        let other = AuthzKey {
+            subject: "subject-b".into(),
+            ..base
+        };
+        assert_eq!(cache.get(&other, UtcMicros(1)), None);
     }
 }
