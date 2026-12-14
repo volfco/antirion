@@ -136,7 +136,7 @@ const MIGRATIONS: &[(i32, &str, &str, &str)] = &[
             FROM ledger_lines l,
                  jsonb_array_elements(CASE WHEN jsonb_typeof(l.body::jsonb->'budgets') = 'array'
                                            THEN l.body::jsonb->'budgets' ELSE '[]'::jsonb END) b
-            WHERE b ? 'counter' AND b ? 'amount'
+            WHERE b ? 'counter' AND b ? 'amount' AND (b->>'amount') ~ '^[+-]?[0-9]+$'
             ON CONFLICT DO NOTHING;",
     ),
     (

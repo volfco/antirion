@@ -3,6 +3,7 @@
 //! `ledger_charges`, indexed by counter and admission time for budget rebuilds.
 
 use rusqlite::{OptionalExtension, params};
+use serde_json::Value;
 
 use crate::{Store, StoreError};
 
@@ -29,13 +30,15 @@ pub(crate) const CHARGES: &str = "CREATE TABLE ledger_charges (
                CAST(json_extract(b.value, '$.amount') AS INTEGER)
         FROM ledger_lines l,
              json_each(CASE WHEN json_valid(l.body) THEN l.body ELSE '{}' END, '$.budgets') b
-        WHERE json_extract(b.value, '$.counter') IS NOT NULL;";
+        WHERE json_extract(b.value, '$.counter') IS NOT NULL
+          AND CAST(json_extract(b.value, '$.amount') AS TEXT) NOT GLOB '*[^0-9-]*';";
 
 const INSERT_CHARGES: &str =
     "INSERT OR IGNORE INTO ledger_charges (counter, admitted_us, request_id, line, amount)
     SELECT json_extract(b.value, '$.counter'), ?1, ?2, ?3, CAST(json_extract(b.value, '$.amount') AS INTEGER)
     FROM json_each(CASE WHEN json_valid(?4) THEN ?4 ELSE '{}' END, '$.budgets') b
-    WHERE json_extract(b.value, '$.counter') IS NOT NULL";
+    WHERE json_extract(b.value, '$.counter') IS NOT NULL
+      AND CAST(json_extract(b.value, '$.amount') AS TEXT) NOT GLOB '*[^0-9-]*'";
 
 /// One ledger line as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,41 @@ pub struct LedgerRow {
     /// Whether the line charges a budget, when its writer knows; otherwise the store reads it from
     /// `body`.
     pub charges: Option<bool>,
+}
+
+/// A ledger line's budget amounts must be integers in minor units, the only form the writers
+/// emit. Anything else (decimal text, exponents, JSON floats) would abort a Postgres append
+/// batch or be silently truncated/zeroed by a cast, so the append refuses the line by name
+/// before either backend sees it.
+fn validate_charge_amounts(row: &LedgerRow) -> Result<(), StoreError> {
+    let Ok(doc) = antirion_json::skim(row.body.as_bytes(), &antirion_json::JsonLimits::default()) else {
+        return Ok(());
+    };
+    let Some(member) = doc.member("budgets") else {
+        return Ok(());
+    };
+    let Ok(Value::Array(entries)) =
+        serde_json::from_slice::<Value>(&row.body.as_bytes()[member.value.clone()])
+    else {
+        return Ok(());
+    };
+    for entry in &entries {
+        let Some(amount) = entry.get("amount") else {
+            continue;
+        };
+        let valid = match amount {
+            Value::String(s) => s.parse::<i128>().is_ok(),
+            Value::Number(n) => n.as_i64().is_some(),
+            _ => false,
+        };
+        if !valid {
+            return Err(StoreError::Config(format!(
+                "ledger line {} ({}): budget amount {amount} is not an integer in minor units",
+                row.request_id, row.line
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `body` can hold budget charges: anything but a valid document whose `budgets` member is
@@ -137,6 +175,9 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRow> {
 impl Store {
     /// Appends ledger lines in one transaction; lines already stored are kept as they are.
     pub async fn append_ledger(&self, rows: Vec<LedgerRow>) -> Result<(), StoreError> {
+        for row in &rows {
+            validate_charge_amounts(row)?;
+        }
         let s = match self {
             Store::Sqlite(s) => s,
             Store::Postgres(p) => return p.append_ledger(rows).await,
@@ -463,6 +504,38 @@ mod tests {
         reopened.clear_ledger().await.unwrap();
         assert_eq!(reopened.ledger_charged("c", 0, None).await.unwrap(), 0);
         reopened.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn non_integer_budget_amounts_are_refused_by_name() {
+        let dir = scratch("bad-amounts");
+        let store = Store::open_embedded(&dir).unwrap();
+        for (id, amount) in [
+            ("dec", r#""12.5""#),
+            ("text", r#""abc""#),
+            ("exp", r#""1e3""#),
+            ("float", "12.5"),
+            ("bool", "true"),
+        ] {
+            let body = concat!("{\"budgets\":[{\"counter\":\"c\",\"amount\":", "AMOUNT", "}]}")
+                .replace("AMOUNT", amount);
+            let err = store
+                .append_ledger(vec![row(id, 0, 10, &body)])
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(id), "{id}: {err}");
+            assert!(err.to_string().contains("not an integer"), "{id}: {err}");
+        }
+        // Nothing was stored for the refused lines.
+        assert_eq!(store.ledger_charged("c", 0, None).await.unwrap(), 0);
+        // Integer amounts, negative included, still append.
+        store
+            .append_ledger(vec![row("ok", 0, 10, &charged("c", "-30"))])
+            .await
+            .unwrap();
+        assert_eq!(store.ledger_charged("c", 0, None).await.unwrap(), -30);
+        store.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

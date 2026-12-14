@@ -409,7 +409,7 @@ impl PgStore {
              FROM ins,
                   jsonb_array_elements(CASE WHEN jsonb_typeof(ins.body::jsonb->'budgets') = 'array'
                                             THEN ins.body::jsonb->'budgets' ELSE '[]'::jsonb END) b
-             WHERE b ? 'counter' AND b ? 'amount'
+             WHERE b ? 'counter' AND b ? 'amount' AND (b->>'amount') ~ '^[+-]?[0-9]+$'
              ON CONFLICT DO NOTHING",
             &[&ids, &lines, &admitted, &bodies, &self.node],
         )
@@ -483,7 +483,12 @@ impl PgStore {
                 )
                 .await?;
             let total: String = row.try_get(0)?;
-            Ok(total.parse::<i128>().unwrap_or(0))
+            // A sum that is not an integer means stored charge amounts are not minor units;
+            // surface that instead of reporting the counter as unspent.
+            total.parse::<i128>().map_err(|_| StoreError::Postgres {
+                message: format!("ledger sum for counter {counter:?} is not an integer: {total:?}"),
+                outage: false,
+            })
         })
         .await
     }
@@ -508,7 +513,11 @@ impl PgStore {
                 .map(|r| {
                     let slot: i64 = r.try_get(0)?;
                     let total: String = r.try_get(1)?;
-                    Ok((slot, total.parse::<i128>().unwrap_or(0)))
+                    let amount = total.parse::<i128>().map_err(|_| StoreError::Postgres {
+                        message: format!("ledger sum for counter {counter:?} is not an integer: {total:?}"),
+                        outage: false,
+                    })?;
+                    Ok((slot, amount))
                 })
                 .collect()
         })
