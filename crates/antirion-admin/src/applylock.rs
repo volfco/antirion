@@ -32,6 +32,42 @@ fn first_locked(state: &ConfigState, candidate: &Value) -> Option<(String, Strin
         })
 }
 
+/// Refuses a whole-document apply that would change or delete a resource another apply source
+/// manages, while the lock is on. An apply may always touch its own source's resources, and an
+/// approved change request (dual control satisfied) is exempt, as for API writes.
+pub(crate) fn check_apply(
+    call: &Call,
+    state: &ConfigState,
+    candidate: &Value,
+    source: &str,
+) -> Result<(), AdminError> {
+    if call.approved || !locked(&call.rt.statics.doc) {
+        return Ok(());
+    }
+    let foreign = changes::compute(&state.doc, candidate)
+        .into_iter()
+        .filter(|(_, op, _, _)| *op != Op::Create)
+        .find_map(|(target, _, _, _)| {
+            let meta = match &target {
+                Target::Resource(c, name) => state.meta.resources.get(*c).and_then(|m| m.get(name)),
+                Target::Setting(s) => state.meta.settings.get(*s),
+            }?;
+            let owner = meta.managed_by.strip_prefix("apply:")?;
+            (owner != source).then(|| (target.path(), owner.to_owned()))
+        });
+    match foreign {
+        None => Ok(()),
+        Some((path, owner)) => Err(AdminError::new(
+            StatusCode::CONFLICT,
+            "managed_by_apply",
+            format!(
+                "{path} is managed by apply source {owner:?} and admin.config.lock_applied is on: change it \
+                 through an apply from that source."
+            ),
+        )),
+    }
+}
+
 /// Refuses an API write that would change an apply-managed resource while the lock is on.
 pub(crate) fn check(call: &Call, state: &ConfigState, candidate: &Value) -> Result<(), AdminError> {
     if !locked(&call.rt.statics.doc) {

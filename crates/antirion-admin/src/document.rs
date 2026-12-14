@@ -152,12 +152,13 @@ async fn plan(call: &Call, dry_run: bool, audited: bool) -> Result<Planned, Admi
                 return Err(AdminError::precondition_failed());
             }
             let p = merge_apply(state, &doc, &source, prune, statics);
-            if source == "api"
-                && !dry_run
-                && !call.approved
-                && crate::change_control::governed(&state.doc, &p.candidate)
-            {
+            // Change control gates every non-approved apply, whatever source name the caller
+            // claims: the source labels who manages the result, it is not an exemption.
+            if !dry_run && !call.approved && crate::change_control::governed(&state.doc, &p.candidate) {
                 return Err(crate::change_control::required());
+            }
+            if !dry_run {
+                crate::applylock::check_apply(call, state, &p.candidate, &source)?;
             }
             static_ignored = p.static_ignored;
             warnings = antirion_runtime::budgets::config::warnings(&p.candidate);
