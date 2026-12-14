@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use crate::counter::{CounterId, Hold, HoldMode, Rule};
 use crate::decl::OnUnavailable;
 pub use crate::degraded::FailureDetection;
-use crate::degraded::{DegradedCause, Health, Queued, ReplayQueue, local_share};
+use crate::degraded::{DegradedCause, Health, MAX_TRIES, Queued, ReplayQueue, local_share};
 use crate::headers;
 use crate::money::DEC_ONE;
 use crate::plan::{AdmitPlan, PlannedHold, Unit};
@@ -127,10 +127,11 @@ impl<S: CounterStore> LimitsEngine<S> {
         self.health.is_down()
     }
 
-    /// Settlements waiting for the store, and how many were dropped because the queue was full.
+    /// Settlements waiting for the store, how many were dropped because the queue was full, and
+    /// how many were dropped as permanently failing.
     #[must_use]
-    pub fn queued(&self) -> (usize, u64) {
-        (self.queue.len(), self.queue.dropped())
+    pub fn queued(&self) -> (usize, u64, u64) {
+        (self.queue.len(), self.queue.dropped(), self.queue.dead())
     }
 
     async fn call<T>(&self, f: impl Future<Output = Result<T, StoreError>>) -> Result<T, StoreError> {
@@ -613,8 +614,8 @@ impl<S: CounterStore> LimitsEngine<S> {
     /// Replays queued settlements in order until one fails; the number applied.
     pub async fn flush(&self) -> usize {
         let mut done = 0;
-        while let Some(q) = self.queue.pop() {
-            let ok = match &q {
+        while let Some(e) = self.queue.pop() {
+            let ok = match &e.q {
                 Queued::Reconcile {
                     uid,
                     node,
@@ -661,7 +662,12 @@ impl<S: CounterStore> LimitsEngine<S> {
                 }
             };
             if !ok {
-                self.queue.push_front(q);
+                if e.tries + 1 >= MAX_TRIES {
+                    eprintln!("[antirion] the settlement never replayed; dropping it: {:?}", e.q);
+                    self.queue.note_dead();
+                    continue;
+                }
+                self.queue.requeue(e);
                 break;
             }
             done += 1;

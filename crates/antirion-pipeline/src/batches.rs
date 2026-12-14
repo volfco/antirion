@@ -610,19 +610,6 @@ async fn settle_if_done(
         })
         .unwrap_or_default();
     let sums = usage_by_deployment(body, &deployments).await;
-    // Usage is extracted; only now is the batch settled. A failed fetch leaves `settled` false, so
-    // a later poll retries rather than losing the usage forever.
-    let mut done = kept.clone();
-    if let Some(o) = done.as_object_mut() {
-        o.insert("settled".into(), Value::Bool(true));
-    }
-    let done = done.to_string();
-    if !matches!(
-        cx.rt.store.swap_object("batch", &obj.id, &obj.body, &done).await,
-        Ok(true)
-    ) {
-        return;
-    }
     let mut names: Vec<&String> = sums.keys().collect();
     names.sort();
     for (i, name) in names.into_iter().enumerate() {
@@ -648,6 +635,15 @@ async fn settle_if_done(
         )
         .await;
     }
+    // Every line settled; only now is the batch marked settled. A crash before this point leaves
+    // `settled` false and the poll retries with ledger-append idempotent on (request id, line),
+    // so the loss direction is at most an over-charge, never a loss of usage.
+    let mut done = kept.clone();
+    if let Some(o) = done.as_object_mut() {
+        o.insert("settled".into(), Value::Bool(true));
+    }
+    let done = done.to_string();
+    let _ = cx.rt.store.swap_object("batch", &obj.id, &obj.body, &done).await;
 }
 
 /// The deployment a result line's reported model belongs to: an exact upstream id, else one the

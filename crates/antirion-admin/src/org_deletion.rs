@@ -111,6 +111,7 @@ pub(crate) async fn schedule(call: &Call, name: &str) -> Result<Response, AdminE
         scheduled_by: call.principal.id.clone(),
         deleted_at_us: None,
         error: None,
+        deleting_at_us: None,
     };
     let body = serde_json::to_string(&schedule).map_err(|_| AdminError::internal())?;
     let written = match &existing {

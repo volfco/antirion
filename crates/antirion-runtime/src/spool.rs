@@ -279,7 +279,6 @@ impl LedgerWriter {
         if rows.is_empty() {
             return;
         }
-        self.spooled_below.fetch_max(below, Ordering::Relaxed);
         let mut chunks = Vec::with_capacity(rows.len());
         let mut size = 0u64;
         let used = self.bytes.load(Ordering::Relaxed);
@@ -292,14 +291,11 @@ impl LedgerWriter {
             chunks.push(c);
         }
         let kept = chunks.len();
-        if kept < rows.len() {
+        let dropped = rows.len() - kept;
+        if dropped > 0 {
             self.full.store(true, Ordering::Relaxed);
-            self.dropped
-                .fetch_add((rows.len() - kept) as u64, Ordering::Relaxed);
-            tracing::error!(
-                dropped = rows.len() - kept,
-                "the ledger spool is full; lines were dropped"
-            );
+            self.dropped.fetch_add(dropped as u64, Ordering::Relaxed);
+            tracing::error!(dropped, "the ledger spool is full; lines were dropped");
         }
         if chunks.is_empty() {
             return;
@@ -309,6 +305,13 @@ impl LedgerWriter {
             Ok(()) => {
                 self.bytes.fetch_add(size, Ordering::Relaxed);
                 self.records.fetch_add(kept as u64, Ordering::Relaxed);
+                if dropped == 0 {
+                    // A fully spooled batch lets the window forget its lines. A dropped one does
+                    // not: the window must keep them until the records are written.
+                    self.spooled_below.fetch_max(below, Ordering::Relaxed);
+                } else {
+                    self.full.store(true, Ordering::Relaxed);
+                }
             }
             Err(e) => {
                 self.full.store(true, Ordering::Relaxed);

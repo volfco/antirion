@@ -115,3 +115,34 @@
 - **Scope (minor)** (`crates/antirion/tests/request_accounting.rs`)
 - The review-fix round made a missing `per_request` rate produce `Approximate` rather than silent zero; the accounting fixture priced chat/embed deployments without `per_request`, which broke two `Exact` expectations. Added `"per_request": "0"` to both fixture deployments instead of weakening the assertion.
 - **Reasoning**: The fail-closed semantics are wanted; the fixture prices a complete call.
+
+## 2026-12-14 — Replay dead-letter, atomic tallies and put-back recovery
+
+- **Scope (major)** (`crates/antirion-limits/src/degraded.rs`, `engine.rs`, `overlay.rs`; `crates/antirion-store/src/budgets.rs`; `crates/antirion-runtime/src/{budgets/overage,cluster/probe}.rs`)
+- **Choices considered**: replay wedge — push_front forever vs attempt bump and dead-letter (chosen: `ReplayEntry{tries}`, MAX_TRIES=10, dead-letter counts, warn, drain continues); tallies — per-row additive statements vs one statement per batch (chosen single statement: all-or-nothing; retry re-applies safely) plus `Overlay::put_back` so a failed flush re-feeds the next refresh instead of dropping counts; probe logs dead-letter drops.
+- **Reasoning**: Money/counts must never silently lose or double-charge; the wedge blocked every later settlement for the process lifetime.
+
+## 2026-12-14 — Ledger mirror follows a tuple cursor
+
+- **Scope (major)** (`crates/antirion-store/src/{lib,pg/ops,pg/tests}.rs`, `crates/antirion-runtime/src/cluster/replicate.rs`, `crates/antirion-limits/...` n/a)
+- **Choices considered**: bare `inserted_at > cursor` vs `(inserted_at, request_id, line) > (cursor)` row comparison (chosen cursor tuple: rows sharing a store timestamp are no longer skipped between reads; the ordered rows are the exact primary key of `ledger_lines`); `LedgerCursor` re-exported from the store crate; replicate overlap re-reads unchanged and can re-use idempotent `fetch_missing`.
+- **Reasoning**: rows with equal `inserted_at` in the same commit order persisted after the cursor could be permanently skipped; the mirror must never lose lines.
+
+## 2026-12-14 — Organization deletion re-drives stuck DELETING rows; erasure is idempotent every refresh
+
+- **Scope (major)** (`crates/antirion-runtime/src/operations/deletion.rs`)
+- **Choices considered**: one-shot claim vs schema-version stamp + refresh re-drive (chosen: schedule stamps `deleting_at_us` when claimed; a `deleting` schedule stuck past 120s is re-driven idempotently — `mutate` returns `Ok` when the org is already absent; delete is CAS-protected; failure returns the schedule to scheduled/failed); tenant erasure re-run every refresh instead of only on first sight (chosen: a node restarted with a pre-deletion spool cannot resurrect the tenant's lines; `erase_ledger(admitted_us < T)` is idempotent).
+- **Reasoning**: a crash between CAS and state write left a deletion DELETING forever; a node boot past the erasure had no in-memory record of it while its spool still queued old lines.
+
+## 2026-12-14 — Spool only claims lines durable when the batch fully wrote
+
+- **Scope (major)** (`crates/antirion-runtime/src/spool.rs`)
+- **Choices considered**: advance `spooled_below` always vs only when the batch wrote completely (chosen: advance only when nothing dropped — a full/dropped batch keeps the window's lines outstanding; a warning was already emitted with counters for the admin view).
+- **Reasoning**: dropped rows are not durable; the window must not forget them.
+
+## 2026-12-14 — Independent review fixes: settlement tightening and fan-out accounting
+
+- **Scope (major)** (`crates/antirion-limits/src/{cost,weights}.rs`, `crates/antirion-pipeline/src/reqlog/usage.rs`, `outcome/error.rs`, `batches.rs`)
+- **Choices considered**: worst_case unit-component gap — +1 nUSD cushion when anything unit priced (chosen); incurred classes — add `InputCacheRead` to always-incurred input (chosen); fan-out sibling usage — merge reported-usage fieldwise into `pending_error_usage` instead of overwriting (chosen `reqlog::Usage::add`); batch exactly-once — keep CAS-before-settle vs settle-then-CAS (chosen settle-then-CAS: ledger append is idempotent, so a retry over-charges at most; a crash before the CAS no longer strands settled=true forever).
+- **Note**: a second independent review had been authorized; its 30-minute run timed out, so a resumed child produced the findings; the pipeline executor verified tests itself.
+- **Reasoning**: the ledger and the budgets are the money boundary; silent loss dominates over-charge here.

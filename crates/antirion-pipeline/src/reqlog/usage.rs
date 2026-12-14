@@ -69,6 +69,36 @@ impl Usage {
         self
     }
 
+    /// Field-wise sum of two partial usage records: n copies of one call report their counts
+    /// separately, and the fan-out's usage is their sum.
+    #[must_use]
+    pub(crate) fn add(self, o: Usage) -> Usage {
+        let s = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(x), Some(y)) => Some(x.saturating_add(y)),
+            _ => a.or(b),
+        };
+        let f = |a: u64, b: u64| a.saturating_add(b);
+        Usage {
+            input: s(self.input, o.input),
+            output: s(self.output, o.output),
+            total: s(self.total, o.total),
+            estimated: self.estimated || o.estimated,
+            subsets: Normalised {
+                input: f(self.subsets.input, o.subsets.input),
+                input_cache_read: f(self.subsets.input_cache_read, o.subsets.input_cache_read),
+                input_cache_write: f(self.subsets.input_cache_write, o.subsets.input_cache_write),
+                input_cache_write_1h: f(self.subsets.input_cache_write_1h, o.subsets.input_cache_write_1h),
+                input_audio: f(self.subsets.input_audio, o.subsets.input_audio),
+                input_image: f(self.subsets.input_image, o.subsets.input_image),
+                input_video: f(self.subsets.input_video, o.subsets.input_video),
+                output: f(self.subsets.output, o.subsets.output),
+                output_reasoning: f(self.subsets.output_reasoning, o.subsets.output_reasoning),
+                output_audio: f(self.subsets.output_audio, o.subsets.output_audio),
+                output_image: f(self.subsets.output_image, o.subsets.output_image),
+            },
+        }
+    }
+
     /// Merges a later report: every non-null count, and every non-zero subset, replaces the earlier
     /// one.
     pub(crate) fn merge(&mut self, later: Usage) {

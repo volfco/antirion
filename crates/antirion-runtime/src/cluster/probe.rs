@@ -41,7 +41,15 @@ pub(crate) async fn counters(rt: Arc<Runtime>, every: Duration) {
             }
         } else {
             let _ = engine.heartbeat().await;
-            if engine.queued().0 > 0 {
+            let (queued, dropped, dead) = engine.queued();
+            if dead > 0 {
+                tracing::warn!(
+                    dead,
+                    queued,
+                    dropped,
+                    "settlements failed replay ten times and were dropped"
+                );
+            } else if queued > 0 {
                 engine.flush().await;
             }
         }

@@ -278,12 +278,35 @@ pub(crate) enum Queued {
     },
 }
 
-/// A bounded queue; when full, the oldest entry is dropped and counted.
+/// A settlement waiting for the counter store, with the number of failed replay attempts.
+#[derive(Debug)]
+pub(crate) struct ReplayEntry {
+    pub(crate) q: Queued,
+    pub(crate) tries: u8,
+}
+
+/// The replay attempts a settlement gets before it is dropped and alerted on.
+pub(crate) const MAX_TRIES: u8 = 10;
+
+impl ReplayEntry {
+    fn new(q: Queued) -> ReplayEntry {
+        ReplayEntry { q, tries: 0 }
+    }
+
+    fn bump(mut self) -> ReplayEntry {
+        self.tries = self.tries.saturating_add(1);
+        self
+    }
+}
+
+/// A bounded queue; when full, the oldest entry is dropped and counted. A permanently failing
+/// entry is dropped with an alert after [`MAX_TRIES`] attempts instead of wedging the drain.
 #[derive(Debug)]
 pub(crate) struct ReplayQueue {
-    items: Mutex<VecDeque<Queued>>,
+    items: Mutex<VecDeque<ReplayEntry>>,
     capacity: usize,
     dropped: Mutex<u64>,
+    dead: Mutex<u64>,
 }
 
 impl ReplayQueue {
@@ -292,6 +315,7 @@ impl ReplayQueue {
             items: Mutex::new(VecDeque::new()),
             capacity: capacity.max(1),
             dropped: Mutex::new(0),
+            dead: Mutex::new(0),
         }
     }
 
@@ -301,15 +325,19 @@ impl ReplayQueue {
             items.pop_front();
             *self.dropped.lock() += 1;
         }
-        items.push_back(q);
+        items.push_back(ReplayEntry::new(q));
     }
 
-    pub(crate) fn pop(&self) -> Option<Queued> {
+    pub(crate) fn pop(&self) -> Option<ReplayEntry> {
         self.items.lock().pop_front()
     }
 
-    pub(crate) fn push_front(&self, q: Queued) {
-        self.items.lock().push_front(q);
+    pub(crate) fn requeue(&self, e: ReplayEntry) {
+        self.items.lock().push_front(e.bump());
+    }
+
+    pub(crate) fn note_dead(&self) {
+        *self.dead.lock() += 1;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -318,6 +346,10 @@ impl ReplayQueue {
 
     pub(crate) fn dropped(&self) -> u64 {
         *self.dropped.lock()
+    }
+
+    pub(crate) fn dead(&self) -> u64 {
+        *self.dead.lock()
     }
 }
 
@@ -439,11 +471,20 @@ mod tests {
             });
         }
         assert_eq!((q.len(), q.dropped()), (2, 1));
+        let e = q.pop().unwrap();
+        q.requeue(e);
+        let e = q.pop().unwrap();
+        assert_eq!(e.tries, 1);
+        q.note_dead();
+        assert_eq!(q.dead(), 1);
         assert!(matches!(
             q.pop(),
-            Some(Queued::Reconcile {
-                uid: ReservationId(1),
-                ..
+            Some(ReplayEntry {
+                q: Queued::Reconcile {
+                    uid: ReservationId(2),
+                    ..
+                },
+                tries: 0,
             })
         ));
         let mut d = Degraded::default();

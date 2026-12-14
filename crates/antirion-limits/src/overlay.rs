@@ -159,6 +159,23 @@ impl Overlay {
         self.pending.lock().drain().map(|(_, t)| t).collect()
     }
 
+    /// Puts tallies back after a failed flush; the caller retries the next period instead of
+    /// losing the counts.
+    pub fn put_back(&self, tallies: Vec<Tally>) {
+        for t in tallies {
+            let mut pending = self.pending.lock();
+            let key = (t.budget.identity, t.budget.period.start.0);
+            if let Some(cur) = pending.get_mut(&key) {
+                cur.refused = cur.refused.saturating_add(t.refused);
+                cur.oversized = cur.oversized.saturating_add(t.oversized);
+                cur.downgraded = cur.downgraded.saturating_add(t.downgraded);
+                cur.last_oversized = cur.last_oversized.take().or(t.last_oversized);
+            } else {
+                pending.insert(key, t);
+            }
+        }
+    }
+
     /// Forgets spend and counts (grants are reloaded by their owner).
     pub fn clear(&self) {
         self.seen.write().clear();

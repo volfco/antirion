@@ -58,8 +58,12 @@ pub(crate) async fn run(rt: Arc<Runtime>) {
             Err(_) => return,
         }
     };
-    // The store time of the newest line read.
-    let mut at = start;
+    // The cursor of the newest line read.
+    let mut at = antirion_store::LedgerCursor {
+        ts_us: start,
+        request_id: String::new(),
+        line: 0,
+    };
     let mut tick = 0u64;
     while pause(&rt, EVERY).await {
         tick += 1;
@@ -67,19 +71,22 @@ pub(crate) async fn run(rt: Arc<Runtime>) {
             continue;
         }
         // New lines; a read cut by the limit continues from its newest line at the next tick.
-        if let Ok((keys, newest)) = pg.ledger_keys_since(at, None, READ_LIMIT).await
+        if let Ok((keys, newest)) = pg.ledger_keys_since(&at, None, READ_LIMIT).await
             && fetch_missing(&rt, pg, keys).await
         {
-            at = at.max(newest);
+            at = newest;
         }
         // Lines that committed after a newer one was read, or that shared the store time a cut read
         // stopped at.
-        if tick.is_multiple_of(OVERLAP_EVERY)
-            && let Ok((keys, _)) = pg
-                .ledger_keys_since(at - OVERLAP_US, Some(at), OVERLAP_LIMIT)
-                .await
-        {
-            fetch_missing(&rt, pg, keys).await;
+        if tick.is_multiple_of(OVERLAP_EVERY) {
+            let back = antirion_store::LedgerCursor {
+                ts_us: at.ts_us - OVERLAP_US,
+                request_id: String::new(),
+                line: 0,
+            };
+            if let Ok((keys, _)) = pg.ledger_keys_since(&back, Some(at.ts_us), OVERLAP_LIMIT).await {
+                fetch_missing(&rt, pg, keys).await;
+            }
         }
         if tick.is_multiple_of(4)
             && let Ok(epochs) = pg.epochs().await

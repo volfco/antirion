@@ -119,6 +119,16 @@ impl LedgerPos {
     }
 }
 
+/// A cursor into `ledger_lines` by store time and primary key, for change data capture: the
+/// replication of the ledger mirror follows it so no line is skipped when several share a store
+/// time.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LedgerCursor {
+    pub ts_us: i64,
+    pub request_id: String,
+    pub line: u32,
+}
+
 /// One page of the stored lines admitted at or after `from` and before `to`, ordered by
 /// admission, request and line (each descending when `descending`), after `after`.
 #[derive(Clone, Debug)]

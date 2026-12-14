@@ -693,26 +693,44 @@ impl Store {
             .collect())
     }
 
-    /// Adds each node's counts to its stored tallies.
+    /// Adds each node's counts to its stored tallies; one statement, so a retry re-applies all or
+    /// nothing instead of adding some rows twice.
     pub async fn add_tallies(&self, rows: Vec<TallyRow>) -> Result<(), StoreError> {
-        for r in rows {
-            self.run_statement(
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut binds = Vec::with_capacity(rows.len() * 5);
+        let mut values = String::with_capacity(rows.len() * 32);
+        for (i, r) in rows.into_iter().enumerate() {
+            if i > 0 {
+                values.push(',');
+            }
+            values.push_str(&format!(
+                "(${},${},${},${},${})",
+                i * 5 + 1,
+                i * 5 + 2,
+                i * 5 + 3,
+                i * 5 + 4,
+                i * 5 + 5
+            ));
+            binds.push(Arg::from(r.identity));
+            binds.push(Arg::from(r.period_start_us));
+            binds.push(Arg::from(r.node));
+            binds.push(Arg::from(r.refused));
+            binds.push(Arg::from(r.downgraded));
+        }
+        self.run_statement(
+            &format!(
                 "INSERT INTO budget_tallies (identity, period_start_us, node, refused, downgraded)
-                 VALUES ($1, $2, $3, $4, $5)
+                 VALUES {values}
                  ON CONFLICT (identity, period_start_us, node) DO UPDATE SET
                     refused = budget_tallies.refused + excluded.refused,
-                    downgraded = budget_tallies.downgraded + excluded.downgraded",
-                vec![
-                    r.identity.into(),
-                    r.period_start_us.into(),
-                    r.node.into(),
-                    r.refused.into(),
-                    r.downgraded.into(),
-                ],
-            )
-            .await?;
-        }
-        Ok(())
+                    downgraded = budget_tallies.downgraded + excluded.downgraded"
+            ),
+            binds,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Refused and downgraded requests of a budget in the period starting at `period_start_us`, every

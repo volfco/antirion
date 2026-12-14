@@ -282,6 +282,8 @@ pub fn worst_case(
         units.images.insert(key.clone(), *n);
     }
     let (unit, _) = unit_atto(&price.rates_for(e_in), &units, fixed.per_call)?;
+    // The unit component is rounded up once at settlement with no cushion to cover it; pad 1 nUSD.
+    let unit = if unit > 0 { add(unit, ATTO_PER_NUSD)? } else { unit };
     let tokens = add(
         add(unit, side(e_in, &incurs.input)?)?,
         side(e_out, &incurs.output)?,
@@ -484,7 +486,7 @@ mod tests {
             ..FixedUnits::default()
         };
         let rho = worst_case(&img, 1, 0, &Incurred::default(), &fixed, Dec::ONE).unwrap();
-        assert_eq!(Nusd::from_units(rho).to_usd_string(), "0.16");
+        assert_eq!(Nusd::from_units(rho).to_usd_string(), "0.160000001");
     }
 
     proptest! {

@@ -100,18 +100,39 @@ async fn leases_ledger_lines_and_notifications() {
     };
     a.append_ledger(vec![row("r1"), row("r2")]).await.unwrap();
     b.append_ledger(vec![row("r2"), row("r3")]).await.unwrap();
-    let (rows, newest) = b.ledger_since(0, 100).await.unwrap();
+    let epoch = crate::LedgerCursor {
+        ts_us: 0,
+        request_id: String::new(),
+        line: 0,
+    };
+    let (rows, newest) = b.ledger_since(&epoch, 100).await.unwrap();
     assert_eq!(rows.len(), 3);
-    assert!(b.ledger_since(newest, 100).await.unwrap().0.is_empty());
-    let (keys, last) = b.ledger_keys_since(0, None, 100).await.unwrap();
+    assert_eq!(newest.ts_us >= 0, true);
+    assert!(b.ledger_since(&newest, 100).await.unwrap().0.is_empty());
+    let (keys, last) = b.ledger_keys_since(&epoch, None, 100).await.unwrap();
     let mut ids: Vec<&str> = keys.iter().map(|(id, _)| id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!((ids, last), (vec!["r1", "r2", "r3"], newest));
-    assert!(b.ledger_keys_since(newest, None, 100).await.unwrap().0.is_empty());
-    let (first, _) = b.ledger_keys_since(0, None, 1).await.unwrap();
-    assert_eq!(first.len(), 1);
+    assert_eq!((ids, &last), (vec!["r1", "r2", "r3"], &newest));
     assert!(
-        b.ledger_keys_since(0, Some(0), 100).await.unwrap().0.is_empty(),
+        b.ledger_keys_since(&newest, None, 100)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    let (first, _) = b.ledger_keys_since(&epoch, None, 1).await.unwrap();
+    assert_eq!(first.len(), 1);
+    let cutoff = crate::LedgerCursor {
+        ts_us: 0,
+        request_id: "0".to_owned(),
+        line: u32::MAX,
+    };
+    assert!(
+        b.ledger_keys_since(&cutoff, Some(0), 100)
+            .await
+            .unwrap()
+            .0
+            .is_empty(),
         "none at or before 0"
     );
     let wanted = vec![

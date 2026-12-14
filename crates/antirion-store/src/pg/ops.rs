@@ -7,8 +7,8 @@ use tokio_postgres::types::ToSql;
 
 use super::{CONFIG_CHANNEL, PgStore};
 use crate::{
-    AdminTokenRecord, AuditPage, AuditQuery, GenerationRecord, LedgerRow, SessionRecord, StoreError,
-    StoredConfig, TokenBindingRecord, to_i64,
+    AdminTokenRecord, AuditPage, AuditQuery, GenerationRecord, LedgerCursor, LedgerRow, SessionRecord,
+    StoreError, StoredConfig, TokenBindingRecord, to_i64,
 };
 
 type Param = Box<dyn ToSql + Sync + Send>;
@@ -529,33 +529,48 @@ impl PgStore {
         self.execute("DELETE FROM ledger_charges", &[]).await.map(|_| ())
     }
 
-    /// The keys of the ledger lines stored after `after_us` and at most at `until_us` (store time,
-    /// microseconds), oldest first, and the store time of the newest one returned: what a node
-    /// reads to learn which lines it lacks before it reads their bodies.
+    /// The keys of the ledger lines stored past `after` (a cursor, not a bare time), oldest
+    /// first: what a node reads to learn which lines it lacks before it reads their bodies. The
+    /// cursor is ordered by store time and primary key, so lines sharing a store time are not
+    /// skipped between reads.
     pub async fn ledger_keys_since(
         &self,
-        after_us: i64,
+        after: &LedgerCursor,
         until_us: Option<i64>,
         limit: i64,
-    ) -> Result<(Vec<(String, u32)>, i64), StoreError> {
+    ) -> Result<(Vec<(String, u32)>, LedgerCursor), StoreError> {
         self.run(async {
             let mut lease = self.pool.get().await?;
+            let cutoff_us = after.ts_us;
             let rows = lease
                 .client()?
                 .query(
                     "SELECT request_id, line, floor(extract(epoch FROM inserted_at) * 1000000)::int8
                      FROM ledger_lines
-                     WHERE inserted_at > to_timestamp($1::int8::float8 / 1000000.0)
-                       AND ($2::int8 IS NULL OR inserted_at <= to_timestamp($2::int8::float8 / 1000000.0))
-                     ORDER BY inserted_at LIMIT $3",
-                    &[&after_us, &until_us, &limit],
+                     WHERE (floor(extract(epoch FROM inserted_at) * 1000000)::int8, request_id, line)
+                           > ($1::int8, $2, $3)
+                       AND ($4::int8 IS NULL OR floor(extract(epoch FROM inserted_at) * 1000000)::int8 <= $4::int8)
+                     ORDER BY 3, 1, 2 LIMIT $5",
+                    &[&cutoff_us, &after.request_id, &(after.line as i32), &until_us, &limit],
                 )
                 .await?;
-            let mut newest = after_us;
+            let mut newest = after.clone();
             let mut out = Vec::with_capacity(rows.len());
             for r in &rows {
                 out.push((r.try_get(0)?, u32::try_from(r.try_get::<_, i32>(1)?).unwrap_or(0)));
-                newest = newest.max(r.try_get::<_, i64>(2)?);
+                let ts: i64 = r.try_get(2)?;
+                let request_id: String = r.try_get(0)?;
+                let line: i32 = r.try_get(1)?;
+                let cand = LedgerCursor {
+                    ts_us: ts,
+                    request_id,
+                    line: u32::try_from(line).map_err(|_| StoreError::Postgres {
+                        message: format!("line {line} is not a u32"),
+                        outage: false,
+                    })?,
+                };
+                debug_assert!(cand > newest, "rows must be read in cursor order");
+                newest = cand;
             }
             Ok((out, newest))
         })
@@ -588,27 +603,42 @@ impl PgStore {
         .await
     }
 
-    /// Ledger lines stored after `after_us` (store time, microseconds), oldest first, and the
-    /// store time of the newest one returned.
-    pub async fn ledger_since(&self, after_us: i64, limit: i64) -> Result<(Vec<LedgerRow>, i64), StoreError> {
+    /// Ledger lines stored past `after` (a cursor, not a bare time), oldest first, and the cursor
+    /// of the newest one returned.
+    pub async fn ledger_since(
+        &self,
+        after: &LedgerCursor,
+        limit: i64,
+    ) -> Result<(Vec<LedgerRow>, LedgerCursor), StoreError> {
         self.run(async {
             let mut lease = self.pool.get().await?;
+            let cutoff_us = after.ts_us;
             let rows = lease
                 .client()?
                 .query(
                     "SELECT request_id, line, admitted_us, body,
                          floor(extract(epoch FROM inserted_at) * 1000000)::int8
                      FROM ledger_lines
-                     WHERE inserted_at > to_timestamp($1::int8::float8 / 1000000.0)
-                     ORDER BY inserted_at LIMIT $2",
-                    &[&after_us, &limit],
+                     WHERE (floor(extract(epoch FROM inserted_at) * 1000000)::int8, request_id, line)
+                           > ($1::int8, $2, $3)
+                     ORDER BY 5, 1, 2 LIMIT $4",
+                    &[&cutoff_us, &after.request_id, &(after.line as i32), &limit],
                 )
                 .await?;
-            let mut newest = after_us;
+            let mut newest = after.clone();
             let mut out = Vec::with_capacity(rows.len());
             for r in &rows {
+                let request_id: String = r.try_get(0)?;
+                let line: i32 = r.try_get(1)?;
+                let ts: i64 = r.try_get(4)?;
                 out.push(ledger_of(r)?);
-                newest = newest.max(r.try_get::<_, i64>(4)?);
+                let cand = LedgerCursor {
+                    ts_us: ts,
+                    request_id,
+                    line: u32::try_from(line).unwrap_or(0),
+                };
+                debug_assert!(cand > newest, "rows must be read in cursor order");
+                newest = cand;
             }
             Ok((out, newest))
         })

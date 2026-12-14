@@ -136,7 +136,7 @@ impl Incurred {
         audio_out: bool,
         image_out: bool,
     ) -> Incurred {
-        let mut input = vec![Class::InputText];
+        let mut input = vec![Class::InputText, Class::InputCacheRead];
         if cache_markers {
             input.extend([Class::InputCacheWrite5m, Class::InputCacheWrite1h]);
         }

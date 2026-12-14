@@ -336,7 +336,7 @@ async fn settlements_queue_while_down_and_replay_once() {
     e.store().down.store(false, Ordering::SeqCst);
     assert!(!e.is_store_down(), "two failed calls are no outage");
     assert_eq!(e.flush().await, 1);
-    assert_eq!(e.queued(), (0, 0));
+    assert_eq!(e.queued(), (0, 0, 0));
     let again = e.admit(plan(&p, &input("k", 1, &[])).unwrap()).await.unwrap();
     assert!(again.remote);
 }

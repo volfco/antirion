@@ -22,6 +22,9 @@ pub const KIND: &str = "organization_deletion";
 pub const SCHEDULED: &str = "scheduled";
 pub const CANCELLED: &str = "cancelled";
 const DELETING: &str = "deleting";
+/// How long a schedule may stay `deleting` before the refresh re-drives it: a crash between the
+/// claim and the state write leaves a schedule `deleting` forever.
+const STUCK_AFTER: Duration = Duration::from_secs(120);
 pub const DELETED: &str = "deleted";
 pub const FAILED: &str = "failed";
 /// The actor of the deletion's change.
@@ -40,6 +43,8 @@ pub struct Schedule {
     pub scheduled_by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at_us: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleting_at_us: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -198,7 +203,7 @@ impl Runtime {
             .requests(
                 KIND,
                 &RequestFilter {
-                    states: vec![SCHEDULED.to_owned()],
+                    states: vec![SCHEDULED.to_owned(), DELETING.to_owned()],
                     limit: 1000,
                     ..RequestFilter::default()
                 },
@@ -212,12 +217,40 @@ impl Runtime {
             let Ok(mut schedule) = serde_json::from_str::<Schedule>(&row.body) else {
                 continue;
             };
-            if schedule.delete_at_us > now.0 {
+            let claim = row.state == SCHEDULED;
+            if claim && schedule.delete_at_us > now.0 {
                 continue;
             }
+            if !claim
+                && schedule
+                    .deleting_at_us
+                    .is_some_and(|t| now.0 - t < STUCK_AFTER.as_micros() as i64)
+            {
+                continue;
+            }
+            // A DELETING row with no timestamp is a legacy stuck row: re-drive it.
+            if !claim {
+                tracing::warn!(organization = %schedule.organization, "a scheduled deletion is stuck as deleting; re-driving it");
+                schedule.deleting_at_us = Some(now.0);
+            }
+            let (claim_style, body) = if claim {
+                (
+                    DELETING,
+                    serde_json::to_string(&Schedule {
+                        deleting_at_us: Some(now.0),
+                        ..schedule.clone()
+                    })
+                    .unwrap_or(row.body.clone()),
+                )
+            } else {
+                (
+                    DELETING,
+                    serde_json::to_string(&schedule).unwrap_or(row.body.clone()),
+                )
+            };
             let Ok(true) = self
                 .store
-                .update_request(KIND, &row.id, row.version, DELETING, &row.body)
+                .update_request(KIND, &row.id, row.version, claim_style, &body)
                 .await
             else {
                 continue;
@@ -356,8 +389,11 @@ impl Runtime {
                 deleted_at_us: Some(at),
                 ..
             }) = serde_json::from_str::<Schedule>(&row.body)
-                && self.state.operations.erased.learn(&organization, at)
             {
+                self.state.operations.erased.learn(&organization, at);
+                // Late lines surface in any order on any node: replay the erasure every refresh
+                // instead of only on the first sight of the deletion, so a node that restarts with
+                // a spool predates the erasure cannot resurrect the tenant's lines.
                 self.flush_ledger().await;
                 if let Err(e) = self.store.erase_ledger(&organization, at).await {
                     tracing::warn!(organization, error = %e, "an erased tenant's ledger lines could not be removed");

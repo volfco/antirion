@@ -11,7 +11,7 @@ use antirion_resilience::classify::{Answer, answer};
 use antirion_resilience::{Class, Failure, TimerKind};
 use http::HeaderName;
 use http::header::CONTENT_TYPE;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::apis;
 use crate::cell::Cell;
@@ -31,6 +31,36 @@ fn status_message(status: u16) -> String {
 /// An upstream error answer: classified by its provider code, then its status; the client's
 /// error carries the upstream's message where it is known. `generation` is false for a request on
 /// a provider-scoped resource.
+/// The token fields of n call copies added field by field.
+fn add_usage_object(a: &Value, b: &Value) -> Value {
+    fn add(into: &mut Map<String, Value>, from: Map<String, Value>) {
+        for (k, v) in from {
+            match (into.get_mut(&k), v) {
+                (Some(Value::Object(a)), Value::Object(b)) => add(a, b),
+                (Some(Value::Number(a)), Value::Number(b)) => {
+                    let sum = match (a.as_u64(), b.as_u64()) {
+                        (Some(x), Some(y)) => Value::from(x.saturating_add(y)),
+                        _ => serde_json::Number::from_f64(
+                            a.as_f64().unwrap_or(0.0) + b.as_f64().unwrap_or(0.0),
+                        )
+                        .map_or(Value::Null, Value::Number),
+                    };
+                    into.insert(k, sum);
+                }
+                (None, v) => {
+                    into.insert(k, v);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = a.as_object().cloned().unwrap_or_default();
+    if let Some(b) = b.as_object() {
+        add(&mut out, b.clone());
+    }
+    Value::Object(out)
+}
+
 pub(crate) async fn error_response(
     a: &Attempt<'_>,
     up: InboundResponse,
@@ -63,8 +93,15 @@ pub(crate) async fn error_response(
     {
         let reported = apis::usage_of(v);
         if !reported.is_empty() {
-            a.cx.log
-                .update(|r| r.pending_error_usage = Some((reported, u.clone())));
+            // The failing call's usage adds to the sibling sum a fan-out may have recorded; it does
+            // not replace it.
+            a.cx.log.update(|r| match r.pending_error_usage.take() {
+                Some((prev, prev_raw)) => {
+                    let merged = add_usage_object(&prev_raw, u);
+                    r.pending_error_usage = Some((prev.add(reported), merged));
+                }
+                None => r.pending_error_usage = Some((reported, u.clone())),
+            });
         }
     }
     let scrub = scrub_for(a);

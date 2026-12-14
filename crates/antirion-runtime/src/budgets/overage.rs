@@ -56,7 +56,8 @@ impl Runtime {
             })
             .collect();
         if let Err(e) = self.store.add_tallies(rows).await {
-            tracing::warn!(error = %e, "budget request counts could not be recorded");
+            tracing::warn!(error = %e, "budget request counts could not be recorded; putting them back");
+            self.accounts.overlay().put_back(tallies.clone());
         }
         let snap = self.gens.load();
         for t in &tallies {
