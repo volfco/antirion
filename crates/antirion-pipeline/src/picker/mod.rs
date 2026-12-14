@@ -101,8 +101,59 @@ fn chosen(destination: &[String], endpoints: &[(usize, usize, String)]) -> Vec<u
     out
 }
 
+/// Header names (or name endings) that mark a value as a credential even when the egress
+/// always-deny list does not name it: the picker is told routing inputs, never secrets.
+fn credential_shaped(name: &str) -> bool {
+    name == "token"
+        || name.ends_with("-token")
+        || name
+            .split('-')
+            .any(|seg| matches!(seg, "secret" | "password" | "credential"))
+}
+
+/// Query parameter names whose values are credentials (Gemini-style `?key=`, OAuth callbacks).
+fn credential_query(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "key"
+            | "api_key"
+            | "apikey"
+            | "access_token"
+            | "refresh_token"
+            | "id_token"
+            | "token"
+            | "auth"
+            | "password"
+            | "secret"
+            | "signature"
+            | "sig"
+    )
+}
+
+/// `path?query` with credential-shaped query values replaced, keeping the shape the picker
+/// routes on.
+fn redacted_path(path_and_query: &str) -> String {
+    let Some((path, query)) = path_and_query.split_once('?') else {
+        return path_and_query.to_owned();
+    };
+    let query: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let (name, _) = pair.split_once('=').unwrap_or((pair, ""));
+            if credential_query(name) {
+                format!("{name}=REDACTED")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect();
+    format!("{path}?{}", query.join("&"))
+}
+
 /// The request headers the picker sees: the pseudo-headers and the client's, without credentials
-/// or the gateway's own.
+/// or the gateway's own. The egress always-deny list is the base; credential-shaped names and
+/// credential query values in `:path` are removed on top of it.
 fn request_headers(req: &Request<'_>) -> Vec<(String, Vec<u8>)> {
     let uri = &req.parts.uri;
     let mut out = vec![
@@ -112,18 +163,16 @@ fn request_headers(req: &Request<'_>) -> Vec<(String, Vec<u8>)> {
         ),
         (
             ":path".to_owned(),
-            uri.path_and_query()
-                .map_or("/", |p| p.as_str())
-                .as_bytes()
-                .to_vec(),
+            redacted_path(uri.path_and_query().map_or("/", |p| p.as_str())).into_bytes(),
         ),
     ];
     if let Some(a) = req.parts.headers.get(http::header::HOST) {
         out.push((":authority".to_owned(), a.as_bytes().to_vec()));
     }
     for (k, v) in &req.parts.headers {
-        if !antirion_egress::headers::always_denied(k.as_str()) {
-            out.push((k.as_str().to_owned(), v.as_bytes().to_vec()));
+        let name = k.as_str();
+        if !antirion_egress::headers::always_denied(name) && !credential_shaped(name) {
+            out.push((name.to_owned(), v.as_bytes().to_vec()));
         }
     }
     out
@@ -325,6 +374,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_query_values_are_redacted_in_the_path() {
+        assert_eq!(
+            redacted_path("/v1beta/models/m:generateContent?key=AIzaSECRET&alt=json"),
+            "/v1beta/models/m:generateContent?key=REDACTED&alt=json"
+        );
+        assert_eq!(redacted_path("/v1/chat"), "/v1/chat");
+        assert_eq!(
+            redacted_path("/cb?access_token=abc&next=/home&TOKEN=x"),
+            "/cb?access_token=REDACTED&next=/home&TOKEN=REDACTED"
+        );
+        assert!(credential_shaped("x-custom-token"));
+        assert!(credential_shaped("token"));
+        assert!(credential_shaped("x-client-secret"));
+        assert!(!credential_shaped("x-request-id"));
+        assert!(!credential_shaped("content-type"));
+    }
 
     #[test]
     fn endpoints_of_urls() {
