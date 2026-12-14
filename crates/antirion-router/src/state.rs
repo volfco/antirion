@@ -76,9 +76,13 @@ struct DeploymentStats {
     latency: [Option<Ewma>; 3],
     success: Option<Ewma>,
     inflight: u32,
+    last: Option<Instant>,
 }
 
 const DEFAULT_TAU: Duration = Duration::from_secs(10);
+/// Per-deployment statistics kept per replica: synthetic names beyond this are evicted
+/// oldest first (idle entries only), so a stray template cannot grow the map without end.
+const MAX_STATS: usize = 4_096;
 
 /// One deployment's statistics, as the routing state view shows them.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +91,35 @@ pub struct StatsView {
     pub latency_ms: [(Slot, Option<f64>); 3],
     pub success: f64,
     pub inflight: u32,
+}
+
+impl RoutingState {
+    /// Evicts an idle entry when the map is full. Callers write under the lock,
+    /// so the count is bounded whenever a write passes this helper.
+    fn evict_oldest_idle(stats: &mut HashMap<String, DeploymentStats>) {
+        if stats.len() < MAX_STATS {
+            return;
+        }
+        if let Some(oldest) = stats
+            .iter()
+            .filter(|(_, s)| s.inflight == 0)
+            .min_by_key(|(_, s)| s.last.unwrap_or(Instant::now()))
+            .map(|(k, _)| k.clone())
+        {
+            stats.remove(&oldest);
+        }
+    }
+
+    fn touch<'a>(
+        stats: &'a mut HashMap<String, DeploymentStats>,
+        deployment: &str,
+        now: Instant,
+    ) -> &'a mut DeploymentStats {
+        Self::evict_oldest_idle(stats);
+        let s = stats.entry(deployment.to_owned()).or_default();
+        s.last = Some(now);
+        s
+    }
 }
 
 /// The selection state of this replica.
@@ -283,11 +316,8 @@ impl RoutingState {
     /// Counts an attempt in flight until the guard is dropped.
     #[must_use]
     pub fn begin(self: &Arc<Self>, deployment: &str) -> InFlight {
-        self.stats
-            .lock()
-            .entry(deployment.to_owned())
-            .or_default()
-            .inflight += 1;
+        let now = Instant::now();
+        Self::touch(&mut self.stats.lock(), deployment, now).inflight += 1;
         InFlight {
             state: Arc::clone(self),
             deployment: deployment.to_owned(),
@@ -379,7 +409,7 @@ impl RoutingState {
         now: Instant,
     ) -> f64 {
         let mut stats = self.stats.lock();
-        let s = stats.entry(deployment.to_owned()).or_default();
+        let s = Self::touch(&mut stats, deployment, now);
         match s.latency.get_mut(slot.index()) {
             Some(Some(e)) => e.decayed(now, tau),
             Some(empty) => {
@@ -407,7 +437,7 @@ impl RoutingState {
         {
             let mut stats = self.stats.lock();
             for d in deployments {
-                let s = stats.entry(d.to_owned()).or_default();
+                let s = Self::touch(&mut stats, d, Instant::now());
                 if let Some(empty @ None) = s.latency.get_mut(slot.index()) {
                     *empty = Some(Ewma {
                         value: default_ms,
@@ -453,7 +483,7 @@ impl RoutingState {
             return;
         }
         let mut stats = self.stats.lock();
-        let s = stats.entry(deployment.to_owned()).or_default();
+        let s = Self::touch(&mut stats, deployment, Instant::now());
         let next = match s.latency.get(slot.index()).copied().flatten() {
             None => ms,
             Some(e) if ms > e.value => ms,
@@ -471,7 +501,7 @@ impl RoutingState {
     /// Records a success (1) or a deployment-attributable failure (0).
     pub fn outcome(&self, deployment: &str, ok: bool, now: Instant) {
         let mut stats = self.stats.lock();
-        let s = stats.entry(deployment.to_owned()).or_default();
+        let s = Self::touch(&mut stats, deployment, Instant::now());
         let x = if ok { 1.0 } else { 0.0 };
         let (prev, dt) = match s.success {
             None => (1.0, 0.0),

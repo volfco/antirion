@@ -185,6 +185,8 @@ pub(crate) async fn run(
         ignore_health: Vec::new(),
         client_keys: plan.client_keys.as_ref(),
         tagged: tagged(route, req.tags),
+        tree: &route.tree,
+        caller: crate::authorize::caller(&req.auth.key),
     };
     if let Some(d) = &direct {
         filters

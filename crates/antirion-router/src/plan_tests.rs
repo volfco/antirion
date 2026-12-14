@@ -4,7 +4,7 @@ use antirion_config::DocPath;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tree::{Ctx, compile_route};
+use crate::tree::{Canary, Ctx, compile_route};
 
 struct NoFacts;
 
@@ -315,6 +315,67 @@ fn cold_least_latency_children_start_their_estimates_together() {
         3,
         "every cold child gets a first position: {firsts:?}"
     );
+}
+
+fn canary_ar(node: &crate::tree::Node) -> Arc<Canary> {
+    match &node.kind {
+        NodeKind::Weighted { canary: Some(c), .. } => Arc::clone(c),
+        _ => unreachable!(),
+    }
+}
+
+fn weighted_canary_route(action: &str) -> CompiledRoute {
+    route(json!({
+        "type": "weighted",
+        "algorithm": "smooth_wrr",
+        "sticky_by": "metadata:sticky",
+        "children": [
+            {"id": "a", "type": "deployment", "deployment": "a", "weight": 2},
+            {"id": "b", "type": "deployment", "deployment": "b", "weight": 1}
+        ],
+        "canary": {"child": "b",
+            "steps": [{"after": "0s", "weight": 50}],
+            "error_budget": {"max_error_rate": 0.5, "window": "300s", "action": action}
+        }
+    }))
+}
+
+#[test]
+fn a_rolled_back_canary_drops_its_candidate_from_the_sticky_arm() {
+    let r = weighted_canary_route("rollback");
+    let state = RoutingState::default();
+    let before = walk_with(&r, &state, 3, Some("sticky-value"), vec![]);
+    assert!(before.first().is_some());
+    let node = r.node(0).unwrap();
+    let canary = canary_ar(node);
+    for _ in 0..20 {
+        state.canaries.record(&canary, false, antirion_core::UtcMicros(0));
+    }
+    assert_eq!(walk_with(&r, &state, 3, Some("sticky-value"), vec![]), ["a"]);
+}
+
+#[test]
+fn a_rolled_back_canary_drops_its_candidate_from_the_thompson_arm() {
+    let r = route(json!({
+        "type": "weighted",
+        "algorithm": "thompson",
+        "experiment": "exp",
+        "children": [
+            {"id": "a", "type": "deployment", "deployment": "a"},
+            {"id": "b", "type": "deployment", "deployment": "b"}
+        ],
+        "canary": {"child": "b",
+            "steps": [{"after": "0s", "weight": 50}],
+            "error_budget": {"max_error_rate": 0.5, "window": "300s", "action": "rollback"}
+        }
+    }));
+    let state = RoutingState::default();
+    let node = r.node(0).unwrap();
+    let canary = canary_ar(node);
+    for _ in 0..20 {
+        state.canaries.record(&canary, false, antirion_core::UtcMicros(0));
+    }
+    assert_eq!(walk_with(&r, &state, 3, Some("ignored"), vec![]), ["a"]);
 }
 
 fn walk_steps(r: &CompiledRoute, now: i64, down: Vec<&'static str>) -> Vec<Step> {

@@ -154,6 +154,10 @@ pub(crate) struct Filters<'a> {
     pub(crate) client_keys: Option<&'a crate::byok::ClientKeys>,
     /// With tag filtering, the leaves of the current route the request's tags allow.
     pub(crate) tagged: Option<HashSet<usize>>,
+    /// The tree the leaf sits in, for the access lists of its Member ancestors.
+    pub(crate) tree: &'a antirion_router::CompiledRoute,
+    /// The caller, for the access lists of the Member Models above a leaf.
+    pub(crate) caller: antirion_router::Caller<'a>,
 }
 
 impl Filters<'_> {
@@ -276,8 +280,28 @@ impl Filters<'_> {
     }
 }
 
+impl Filters<'_> {
+    /// The access lists of the Member Models above a leaf: each Member that carries the leaf
+    /// must admit the caller, or the leaf cannot serve.
+    fn member_gate(&self, node: usize) -> Result<(), Exclusion> {
+        for i in self.tree.ancestry(node) {
+            let Some(antirion_router::NodeKind::Member { model, .. }) = self.tree.node(i).map(|n| &n.kind)
+            else {
+                continue;
+            };
+            if let Some(m) = self.snap.routing.models.get(model)
+                && !m.admits(self.caller)
+            {
+                return Err(Exclusion::Forbidden);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Eligibility for Filters<'_> {
     fn check(&mut self, leaf: Leaf<'_>) -> Result<(), Exclusion> {
+        self.member_gate(leaf.node)?;
         if self.tried.iter().any(|t| t == leaf.deployment) {
             return Err(Exclusion::Tried);
         }

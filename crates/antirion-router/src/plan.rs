@@ -390,15 +390,30 @@ impl<'r> AttemptPlan<'r> {
             NodeKind::Weighted {
                 algorithm: Algorithm::Thompson(spec),
                 experiment,
+                canary,
                 ..
-            } => self.bandit_order(i, spec, experiment.as_deref(), cx, elig),
+            } => {
+                // A rolled-back canary's candidate leaves the arm list; the normal order takes over.
+                let excluded = match canary {
+                    Some(c) if cx.state.canaries.weight(c, cx.now) == 0 => Some(c.child),
+                    _ => None,
+                };
+                return self.bandit_order_excluding(i, spec, experiment.as_deref(), cx, elig, excluded);
+            }
             NodeKind::Weighted {
                 algorithm,
                 sticky,
                 canary,
                 ..
             } => {
-                if let Some(v) = sticky.as_deref().and_then(|s| (cx.sticky)(s)) {
+                // A rolled-back canary's candidate leaves the sticky list: the pinned
+                // call keeps its stuck arm only while the canary still carries traffic.
+                let rolled_back = canary
+                    .as_ref()
+                    .is_some_and(|c| cx.state.canaries.weight(c, cx.now) == 0);
+                if let Some(v) = sticky.as_deref().and_then(|s| (cx.sticky)(s))
+                    && !rolled_back
+                {
                     return select::sticky(route, i, &v, cx.hash_seed);
                 }
                 let configured: Vec<(usize, usize, u32)> = n
@@ -527,6 +542,14 @@ impl<'r> AttemptPlan<'r> {
     /// Puts a bound position first when it is in the plan (inside the chosen branches) and
     /// eligible. Returns whether it was placed.
     pub fn prefer(&mut self, node: usize, cx: &SelectCx<'_>, elig: &mut dyn Eligibility) -> bool {
+        // A preferred position under a Member past its end of life is never eligible.
+        if self.route.ancestry(node).iter().any(|&i| {
+            self.route
+                .node(i)
+                .is_some_and(|n| matches!(&n.kind, NodeKind::Member { eol_at, .. } if eol_at.is_some_and(|eol| cx.now >= eol)))
+        }) {
+            return false;
+        }
         let chain = self.route.ancestry(node);
         for pair in chain.windows(2) {
             let [parent, child] = pair else { continue };

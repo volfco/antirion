@@ -34,6 +34,8 @@ struct Ahead<'a, 'r> {
     req: &'a Request<'r>,
     route: &'a RouteRt,
     session: Option<&'a str>,
+    /// The plan is being built for a simulation: no live state may move.
+    dry: bool,
     /// Routing calls made so far, which number their ledger lines.
     calls: u32,
 }
@@ -53,6 +55,7 @@ pub(crate) async fn take(
         req,
         route,
         session,
+        dry: sel.dry,
         calls: 0,
     };
     let mut pickers = Vec::new();
@@ -405,7 +408,7 @@ impl Ahead<'_, '_> {
             let state = Arc::clone(&self.cx.rt.state.routing);
             match tokio::time::timeout(spec.timeout, self.win_rate(spec, &text)).await {
                 Ok(Ok(w)) => {
-                    let tau = state.threshold(&node.state_key, spec, Some(w));
+                    let tau = state.threshold(&node.state_key, spec, if self.dry { None } else { Some(w) });
                     (usize::from(w < tau), Some(w), Some(tau))
                 }
                 Ok(Err(_)) | Err(_) => {

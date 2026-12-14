@@ -7,20 +7,25 @@ use crate::select::Order;
 use crate::tree::Experiment;
 
 impl AttemptPlan<'_> {
-    pub(super) fn bandit_order(
+    /// `excluded`: an index into the node's children to leave out of the arm list.
+    pub(super) fn bandit_order_excluding(
         &mut self,
         i: usize,
         spec: &BanditSpec,
         experiment: Option<&Experiment>,
         cx: &SelectCx<'_>,
         elig: &mut dyn Eligibility,
+        excluded: Option<usize>,
     ) -> Order {
         let route = self.route;
         let (Some(n), Some(e)) = (route.node(i), experiment) else {
             return Order::EMPTY;
         };
         let mut arms: Vec<(usize, &str)> = Vec::with_capacity(n.children.len());
-        for &c in &n.children {
+        for (pos, &c) in n.children.iter().enumerate() {
+            if excluded == Some(pos) {
+                continue;
+            }
             let Some(child) = route.node(c) else { continue };
             let Some(arm) = child.segment.as_deref() else {
                 continue;

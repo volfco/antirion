@@ -136,6 +136,8 @@ pub(crate) async fn decide(
         ignore_health: Vec::new(),
         client_keys: plan.client_keys,
         tagged: tagged(route, req.tags),
+        tree: &subject.route.tree,
+        caller: crate::authorize::caller(&req.auth.key),
     };
     if let Some(d) = &subject.direct {
         filters
