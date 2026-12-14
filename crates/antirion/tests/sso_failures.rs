@@ -3,11 +3,15 @@
 //! asking for JSON keeps the Admin API error.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use antirion::startup::{ServeOptions, start};
 use antirion_testkit::ScratchDir;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -331,6 +335,246 @@ async fn failed_sign_ins_return_to_the_console() {
     )
     .await;
     lands(&test_down, "/ui/settings?error=", "sso_provider_error");
+
+    shutdown.cancel();
+    while tasks.join_next().await.is_some() {}
+}
+
+/// A signing OpenID provider: discovery, a JWKS with one Ed25519 key, and a token endpoint
+/// minting ID tokens for the nonce the last authorize redirect carried. With `tamper` set it
+/// signs with a second key the JWKS never published.
+struct SigningIdp {
+    kp: Ed25519KeyPair,
+    attacker: Ed25519KeyPair,
+    tamper: Arc<AtomicBool>,
+    nonce: Arc<Mutex<String>>,
+    issuer: String,
+}
+
+fn keypair() -> Ed25519KeyPair {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()
+}
+
+fn jwt(kp: &Ed25519KeyPair, claims: &Value) -> String {
+    let enc = |v: &Value| URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap());
+    let input = format!(
+        "{}.{}",
+        enc(&json!({"alg": "EdDSA", "kid": "test-key"})),
+        enc(claims)
+    );
+    format!(
+        "{input}.{}",
+        URL_SAFE_NO_PAD.encode(kp.sign(input.as_bytes()).as_ref())
+    )
+}
+
+async fn read_request(stream: &mut TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let len: usize = head
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse().ok())
+                    .unwrap_or(0);
+                if body.len() >= len {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+async fn signing_idp(listener: TcpListener, idp: Arc<SigningIdp>) {
+    loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let request = read_request(&mut stream).await;
+        let path = request.split(' ').nth(1).unwrap_or("");
+        let (status, doc) = if path.starts_with("/jwks") {
+            (
+                200,
+                json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "test-key",
+                     "x": URL_SAFE_NO_PAD.encode(idp.kp.public_key().as_ref())}]}),
+            )
+        } else if path.starts_with("/token") {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let claims = json!({
+                "iss": idp.issuer, "aud": "gateway", "sub": "user-1",
+                "email": "oidc.user@example.test", "email_verified": true,
+                "nonce": idp.nonce.lock().unwrap().clone(),
+                "iat": now - 30, "exp": now + 600,
+            });
+            let kp = if idp.tamper.load(Ordering::SeqCst) {
+                &idp.attacker
+            } else {
+                &idp.kp
+            };
+            (
+                200,
+                json!({"id_token": jwt(kp, &claims), "access_token": "x", "token_type": "Bearer"}),
+            )
+        } else if path.starts_with("/.well-known/openid-configuration") {
+            (
+                200,
+                json!({
+                    "issuer": idp.issuer,
+                    "authorization_endpoint": format!("{}/authorize", idp.issuer),
+                    "token_endpoint": format!("{}/token", idp.issuer),
+                    "jwks_uri": format!("{}/jwks", idp.issuer),
+                }),
+            )
+        } else {
+            (404, json!({}))
+        };
+        let doc = doc.to_string();
+        let response = format!(
+            "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{doc}",
+            doc.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_valid_id_token_signs_in_and_a_tampered_one_is_refused() {
+    let dir = ScratchDir::new("sso-success");
+    let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", mock.local_addr().unwrap());
+    let tamper = Arc::new(AtomicBool::new(false));
+    let nonce = Arc::new(Mutex::new(String::new()));
+    let idp = Arc::new(SigningIdp {
+        kp: keypair(),
+        attacker: keypair(),
+        tamper: Arc::clone(&tamper),
+        nonce: Arc::clone(&nonce),
+        issuer: issuer.clone(),
+    });
+    let mut mock_task = JoinSet::new();
+    mock_task.spawn(signing_idp(mock, idp));
+    let config = json!({
+        "version": 1,
+        "server": {"listen": "127.0.0.1:0"},
+        "admin": {"listen": "127.0.0.1:0"},
+        "store": {"embedded": {"path": dir.path().join("data").to_string_lossy()}},
+        "auth": {"admin": {
+            "bootstrap_token": TOKEN,
+            "sso": {"oidc": {"corp": {
+                "issuer": issuer, "client_id": "gateway", "client_secret": "s3cret",
+                "default_role_bindings": [{"role": "gateway_admin", "scope": "gateway"}]
+            }}}
+        }}
+    });
+    let file = dir.path().join("gw.json");
+    std::fs::write(&file, config.to_string()).unwrap();
+    let node = start(ServeOptions {
+        config: Some(file),
+        test_mode: true,
+        no_config: None,
+    })
+    .await
+    .unwrap();
+    let addr = node.admin_addr().unwrap();
+    let shutdown = node.rt.shutdown.clone();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(node.run());
+
+    // A browser sign-in through the signing provider.
+    let started = call(
+        addr,
+        "GET",
+        "/admin/v1/auth/oidc/corp/login?return_to=/ui/",
+        &[BROWSER],
+        "",
+    )
+    .await;
+    assert_eq!(started.status, 302, "{}", started.body);
+    assert!(started.location().starts_with(&format!("{issuer}/authorize?")));
+    let state = param(&started.location(), "state");
+    *nonce.lock().unwrap() = param(&started.location(), "nonce");
+    let binding = cookie(&started, "antirion_sso");
+    let signed_in = call(
+        addr,
+        "GET",
+        &format!("/admin/v1/auth/oidc/corp/callback?code=abc&state={state}"),
+        &[BROWSER, ("cookie", &binding)],
+        "",
+    )
+    .await;
+    assert_eq!(signed_in.status, 302, "{} {}", signed_in.head, signed_in.body);
+    assert_eq!(signed_in.location(), "/ui/");
+    let session = cookie(&signed_in, "antirion_session");
+    assert!(session.starts_with("antirion_session="), "{}", signed_in.head);
+    assert!(!session.contains("antirion_session=;"), "{}", signed_in.head);
+    // The session belongs to the provisioned user.
+    let me = call(
+        addr,
+        "GET",
+        "/admin/v1/auth/me",
+        &[("cookie", &session), BROWSER],
+        "",
+    )
+    .await;
+    assert_eq!(me.status, 200, "{}", me.body);
+    assert!(me.body.contains("oidc.user@example.test"), "{}", me.body);
+    let user = call(
+        addr,
+        "GET",
+        "/admin/v1/users/oidc.user%40example.test",
+        &[BEARER, JSON],
+        "",
+    )
+    .await;
+    assert_eq!(user.status, 200, "{}", user.body);
+    assert!(user.body.contains("oidc.user@example.test"), "{}", user.body);
+
+    // The same flow with a signature the JWKS never published: refused, no session.
+    tamper.store(true, Ordering::SeqCst);
+    let started = call(
+        addr,
+        "GET",
+        "/admin/v1/auth/oidc/corp/login?return_to=/ui/",
+        &[BROWSER],
+        "",
+    )
+    .await;
+    assert_eq!(started.status, 302, "{}", started.body);
+    let state = param(&started.location(), "state");
+    *nonce.lock().unwrap() = param(&started.location(), "nonce");
+    let binding = cookie(&started, "antirion_sso");
+    let refused = call(
+        addr,
+        "GET",
+        &format!("/admin/v1/auth/oidc/corp/callback?code=abc&state={state}"),
+        &[JSON, ("cookie", &binding)],
+        "",
+    )
+    .await;
+    assert_eq!(refused.status, 401, "{} {}", refused.head, refused.body);
+    assert!(refused.body.contains("ID token is not valid"), "{}", refused.body);
+    assert!(
+        !refused
+            .header("set-cookie")
+            .iter()
+            .any(|c| c.starts_with("antirion_session=")),
+        "no session may start: {}",
+        refused.head
+    );
 
     shutdown.cancel();
     while tasks.join_next().await.is_some() {}

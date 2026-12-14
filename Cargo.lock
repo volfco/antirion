@@ -107,6 +107,7 @@ dependencies = [
  "antirion-store",
  "antirion-testkit",
  "anyhow",
+ "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
  "clap",

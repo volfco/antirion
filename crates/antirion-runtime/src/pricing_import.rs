@@ -51,8 +51,10 @@ fn object_mut<'a>(parent: &'a mut Map<String, Value>, key: &str) -> Option<&'a m
 }
 
 /// Plans the import over `doc`: writes each priced model whose key is absent or still holds the
-/// value the importer last recorded, and records what it writes. Returns the candidate document
-/// and how many `pricing.models` entries changed. Unchanged when the import is disabled.
+/// value the importer last recorded, records what it writes, and deletes each recorded entry
+/// whose model the provider no longer lists while it still holds the recorded value (an
+/// operator-edited value is never deleted). Returns the candidate document and how many
+/// `pricing.models` entries changed. Unchanged when the import is disabled.
 fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
     let enabled = doc
         .pointer("/pricing/upstream_import/enabled")
@@ -114,7 +116,30 @@ fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
             }
         }
     }
-    if writes.is_empty() {
+    // Prune what the importer wrote for models a provider no longer lists: the key is recorded,
+    // its model id is absent from this listing, and the entry still holds the recorded value.
+    // An operator edit (current value differs from the record) or a hand-made entry (no record)
+    // is kept, and a recorded entry already deleted by hand stays deleted (its record remains,
+    // so a relisting does not resurrect it).
+    let mut deletes: Vec<String> = Vec::new();
+    for (provider_type, listed) in items {
+        let prefix = format!("{provider_type}/");
+        for (key, recorded) in &records {
+            let Some(model_id) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            if listed.iter().any(|m| m.id == model_id) || deletes.contains(key) {
+                continue;
+            }
+            if current_models
+                .get(key)
+                .is_some_and(|cur| canon(cur).as_deref() == recorded.as_str())
+            {
+                deletes.push(key.clone());
+            }
+        }
+    }
+    if writes.is_empty() && deletes.is_empty() {
         return (doc.clone(), 0);
     }
     let mut out = doc.clone();
@@ -124,15 +149,21 @@ fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
     let Some(pricing) = object_mut(root, "pricing") else {
         return (doc.clone(), 0);
     };
-    let changed = writes.len();
+    let changed = writes.len() + deletes.len();
     if let Some(models) = object_mut(pricing, "models") {
         for (key, value, _) in &writes {
             models.insert(key.clone(), value.clone());
+        }
+        for key in &deletes {
+            models.shift_remove(key);
         }
     }
     if let Some(records) = object_mut(pricing, "upstream_import").and_then(|up| object_mut(up, "models")) {
         for (key, _, recorded) in &writes {
             records.insert(key.clone(), Value::from(recorded.as_str()));
+        }
+        for key in &deletes {
+            records.shift_remove(key);
         }
     }
     (out, changed)
@@ -299,7 +330,9 @@ async fn refresh(rt: &Runtime, snap: &Snapshot) -> bool {
             }
         }
     }
-    if by_type.values().any(|ms| ms.iter().any(|m| m.price.is_some())) {
+    // Apply whenever a listing succeeded, priced or not: an empty or priceless listing is what
+    // prunes entries for models the provider stopped listing.
+    if !by_type.is_empty() {
         let items: Vec<(String, Vec<Listed>)> = by_type.into_iter().collect();
         match apply(rt, &items).await {
             Ok(0) => {}
@@ -456,6 +489,53 @@ mod tests {
         let (candidate, changed) = plan(&doc(json!({})), &absurd);
         assert_eq!(changed, 0, "a misread unit prices nothing");
         assert_eq!(candidate["pricing"]["models"], json!({}));
+    }
+
+    #[test]
+    fn a_recorded_entry_for_an_unlisted_model_is_pruned() {
+        let items = vec![("openai".to_owned(), vec![listed("gpt-x", "2.5", "10")])];
+        let (imported, _) = plan(&doc(json!({})), &items);
+        // The provider no longer lists gpt-x: its recorded, untouched entry is deleted, record
+        // included, so a later relisting imports it fresh.
+        let empty = vec![("openai".to_owned(), Vec::new())];
+        let (candidate, changed) = plan(&imported, &empty);
+        assert_eq!(changed, 1);
+        assert_eq!(candidate["pricing"]["models"], json!({}));
+        assert_eq!(candidate["pricing"]["upstream_import"]["models"], json!({}));
+        let (relisted, changed) = plan(&candidate, &items);
+        assert_eq!(changed, 1, "a pruned model imports again when relisted");
+        assert_eq!(
+            relisted["pricing"]["models"]["openai/gpt-x"]["input"],
+            json!("2.5")
+        );
+        // Unpriced now but still listed: kept, not pruned (the listed set is every model id).
+        let unpriced = vec![(
+            "openai".to_owned(),
+            vec![Listed {
+                id: "gpt-x".to_owned(),
+                ..Listed::default()
+            }],
+        )];
+        let (candidate, changed) = plan(&imported, &unpriced);
+        assert_eq!(changed, 0);
+        assert_eq!(candidate, imported);
+    }
+
+    #[test]
+    fn an_operator_edited_entry_is_never_pruned() {
+        let items = vec![("openai".to_owned(), vec![listed("gpt-x", "2.5", "10")])];
+        let (imported, _) = plan(&doc(json!({})), &items);
+        let mut edited = imported.clone();
+        edited["pricing"]["models"]["openai/gpt-x"]["input"] = json!("7");
+        let empty = vec![("openai".to_owned(), Vec::new())];
+        let (candidate, changed) = plan(&edited, &empty);
+        assert_eq!(changed, 0, "the operator's value wins over the prune");
+        assert_eq!(candidate, edited);
+        // Another provider type's listing does not prune this type's entries.
+        let other = vec![("anthropic".to_owned(), Vec::new())];
+        let (candidate, changed) = plan(&imported, &other);
+        assert_eq!(changed, 0);
+        assert_eq!(candidate, imported);
     }
 
     #[test]

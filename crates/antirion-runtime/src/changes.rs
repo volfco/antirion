@@ -159,12 +159,21 @@ pub fn merge_apply(
         }
         if let Some(s) = model::singleton(key) {
             let mut settings = value.clone();
+            // Nested entries a len-2 collection owns are lifted out and re-inserted as
+            // resources. A nested subtree no len-2 collection owns (observability `alerts`,
+            // whose collections sit one level deeper) stays in the settings and is restored
+            // after `set_singleton`, which would otherwise overwrite it with the old value;
+            // removing it here without re-inserting dropped it from the document entirely.
+            let mut unmapped: Vec<(&'static str, Value)> = Vec::new();
             if let Some(obj) = settings.as_object_mut() {
                 for nested in s.nested {
-                    let Some(entries) = obj.remove(*nested) else {
+                    let Some(c) = COLLECTIONS.iter().find(|c| c.doc_path == [s.name, *nested]) else {
+                        if let Some(v) = obj.get(*nested) {
+                            unmapped.push((nested, v.clone()));
+                        }
                         continue;
                     };
-                    let Some(c) = COLLECTIONS.iter().find(|c| c.doc_path == [s.name, *nested]) else {
+                    let Some(entries) = obj.remove(*nested) else {
                         continue;
                     };
                     for (name, spec) in entries.as_object().into_iter().flatten() {
@@ -187,6 +196,11 @@ pub fn merge_apply(
             }
             if settings.is_object() {
                 model::set_singleton(&mut candidate, s, Some(settings));
+                if let Some(obj) = candidate.get_mut(s.name).and_then(Value::as_object_mut) {
+                    for (nested, v) in unmapped {
+                        obj.insert(nested.to_owned(), v);
+                    }
+                }
             } else {
                 set_top(&mut candidate, key, Some(settings));
             }
@@ -502,6 +516,45 @@ mod tests {
             plan.candidate.pointer("/observability/alerts/rules/r").is_some(),
             "{}",
             plan.candidate
+        );
+    }
+
+    #[test]
+    fn an_apply_keeps_nested_subtrees_no_len2_collection_owns() {
+        // observability.alerts holds the len-3 alerts/rules and alerts/channels collections and
+        // the webhooks map, which is no collection at all. The apply must not drop the subtree
+        // (it did: `alerts` was lifted out, matched no len-2 collection, and vanished), and a
+        // re-apply must replace it rather than keep the previous document's copy.
+        let s = ConfigState::empty();
+        let incoming = json!({"version": 1, "observability": {"alerts": {
+            "rules": {"r": {"category": "latency"}},
+            "webhooks": {"hook": {"url": "http://127.0.0.1:9/hook", "events": ["*"]}}}}})
+        .as_object()
+        .cloned()
+        .unwrap();
+        let plan = merge_apply(&s, &incoming, "file", true, &json!({}));
+        assert_eq!(
+            plan.candidate.pointer("/observability/alerts/webhooks/hook/url"),
+            Some(&json!("http://127.0.0.1:9/hook"))
+        );
+        assert!(
+            plan.written
+                .contains(&Target::Resource("alerts/rules", "r".to_owned())),
+            "{:?}",
+            plan.written
+        );
+        let mut current = ConfigState::empty();
+        current.doc = plan.candidate.clone();
+        let replaced = json!({"version": 1, "observability": {"alerts": {
+            "webhooks": {"hook": {"url": "http://127.0.0.1:9/other", "events": ["*"]}}}}})
+        .as_object()
+        .cloned()
+        .unwrap();
+        let plan = merge_apply(&current, &replaced, "file", false, &json!({}));
+        assert_eq!(
+            plan.candidate.pointer("/observability/alerts/webhooks/hook/url"),
+            Some(&json!("http://127.0.0.1:9/other")),
+            "the applied document wins over the kept nested collection"
         );
     }
 

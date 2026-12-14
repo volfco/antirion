@@ -294,6 +294,26 @@ mod tests {
     }
 
     #[test]
+    fn tenant_scope_separates_keys() {
+        // The scope derivation feeds (project scope array) is part of the key document, so the
+        // same request under another organization, team or project keys elsewhere.
+        let body = json!({"messages": [{"role": "user", "content": "x"}]});
+        let base = doc(body.clone());
+        for other_scope in [
+            vec!["project".into(), "other-org".into(), "t".into(), "p".into()],
+            vec!["project".into(), "o".into(), "other-team".into(), "p".into()],
+            vec!["project".into(), "o".into(), "t".into(), "other-project".into()],
+            vec!["project".into(), "o".into(), "p".into()],
+        ] {
+            let mut other = doc(body.clone());
+            other.scope = other_scope;
+            assert_ne!(base.key(), other.key(), "{:?}", other.scope);
+            assert_ne!(base.partition_key(), other.partition_key());
+        }
+        assert_eq!(base.key(), doc(body).key(), "same scope, same key");
+    }
+
+    #[test]
     fn markers_are_removed_only_where_callers_put_them() {
         let body = json!({"system": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": [{"type": "text", "text": "q", "cache_control": {}}]}],

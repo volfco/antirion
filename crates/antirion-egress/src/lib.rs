@@ -533,4 +533,52 @@ mod tests {
         }
         server.abort_all();
     }
+
+    /// A loopback HTTP/1.1 server answering one raw `302` with `location`.
+    async fn redirector(listener: TcpListener, accepted: Arc<AtomicUsize>, location: &'static str) {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match sock.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => head.extend_from_slice(buf.get(..n).unwrap_or_default()),
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redirect_to_metadata_is_returned_not_followed() {
+        // The egress client never follows redirects: the 302 (pointing at the cloud metadata
+        // address) comes back as the response, exactly one connection was made, and following
+        // it would be refused at the connector by the always-denied rule (connect tests).
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(redirector(
+            listener,
+            Arc::clone(&accepted),
+            "http://169.254.169.254/latest/meta-data/",
+        ));
+        let client = EgressClient::new(Duration::from_secs(2));
+        let resp = client.send(get(addr)).await.unwrap();
+        assert_eq!(resp.status, StatusCode::FOUND);
+        assert_eq!(
+            resp.headers.get("location").unwrap().to_str().unwrap(),
+            "http://169.254.169.254/latest/meta-data/"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "no follow-up connection was made"
+        );
+        server.abort_all();
+    }
 }

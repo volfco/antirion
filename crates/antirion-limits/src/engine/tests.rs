@@ -31,6 +31,11 @@ struct Flaky {
     stalls: AtomicU32,
     /// Admissions sent to the store.
     admits: AtomicU32,
+    /// `admit_attempt` calls that apply in the store and then report `TimedOut` anyway (the
+    /// crash-after-commit window): the retry must replay, not re-apply.
+    attempt_timeouts: AtomicU32,
+    /// `admit_attempt` calls sent to the store.
+    attempt_calls: AtomicU32,
 }
 
 /// Longer than the engine's store timeout.
@@ -60,8 +65,17 @@ impl CounterStore for Flaky {
         self.inner.admit(req).await
     }
     async fn admit_attempt(&self, req: &AttemptRequest<'_>) -> Result<AdmitDecision, StoreError> {
+        self.attempt_calls.fetch_add(1, Ordering::SeqCst);
         self.check()?;
-        self.inner.admit_attempt(req).await
+        let crash = self
+            .attempt_timeouts
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        let decision = self.inner.admit_attempt(req).await?;
+        if crash {
+            return Err(StoreError::TimedOut);
+        }
+        Ok(decision)
     }
     async fn reconcile(&self, req: &SettleRequest<'_>) -> Result<SettleOutcome, StoreError> {
         self.check()?;
@@ -109,6 +123,8 @@ fn engine() -> LimitsEngine<Flaky> {
         down: AtomicBool::new(false),
         stalls: AtomicU32::new(0),
         admits: AtomicU32::new(0),
+        attempt_timeouts: AtomicU32::new(0),
+        attempt_calls: AtomicU32::new(0),
     };
     LimitsEngine::new(
         store,
@@ -472,6 +488,50 @@ async fn attempt_holds_make_a_position_ineligible() {
     let mut r2 = e.admit(plan(&p, &i2).unwrap()).await.unwrap();
     let refused = e.admit_attempt(&mut r2, 1, holds).await.unwrap_err();
     assert!(refused.wait.is_some_and(|w| w > Duration::from_secs(3500)));
+    assert_eq!(refused.error.limit.as_ref().unwrap()["level"], "deployment");
+    e.settle(&r, &settled(1, 0)).await;
+    e.settle(&r2, &settled(1, 0)).await;
+}
+
+#[tokio::test]
+async fn an_attempt_applied_before_a_timeout_replays_held_on_retry() {
+    // The store applies the attempt, then the answer is lost (TimedOut): the engine retries
+    // with the same attempt number, the store replays Held, and the hold is counted once.
+    let e = engine();
+    let p = policies(json!({
+        "keys": {"k": {"policies": {"limits": {"rph": {"unit": "requests", "limit": 10, "per": "1h"}}}}},
+        "deployments": {"a": {"provider": "p", "model": "x", "limits": {"rph": {"unit": "requests", "limit": 1, "per": "1h"}}}}
+    }));
+    let nodes: Vec<String> = vec![];
+    let attempt_holds = |p: &Policies, i: &AdmitInput<'_>| {
+        plan_holds(
+            p,
+            i,
+            Scope::Attempt {
+                nodes: &nodes,
+                deployment: Some("a"),
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let i = input("k", 1, &[]);
+    let mut r = e.admit(plan(&p, &i).unwrap()).await.unwrap();
+    assert!(r.remote, "the key hold opens the reservation remotely");
+    let holds = attempt_holds(&p, &i);
+    e.store().attempt_timeouts.store(1, Ordering::SeqCst);
+    e.admit_attempt(&mut r, 1, holds.clone()).await.unwrap();
+    assert!(r.remote && !r.degraded.is_degraded());
+    assert_eq!(
+        e.store().attempt_calls.load(Ordering::SeqCst),
+        2,
+        "the applied attempt timed out and was retried once"
+    );
+    // Counted once: the deployment's single slot is taken, so another reservation's attempt
+    // at the same position is refused.
+    let i2 = input("k", 1, &[]);
+    let mut r2 = e.admit(plan(&p, &i2).unwrap()).await.unwrap();
+    let refused = e.admit_attempt(&mut r2, 1, holds).await.unwrap_err();
     assert_eq!(refused.error.limit.as_ref().unwrap()["level"], "deployment");
     e.settle(&r, &settled(1, 0)).await;
     e.settle(&r2, &settled(1, 0)).await;

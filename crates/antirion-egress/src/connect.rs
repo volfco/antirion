@@ -288,3 +288,67 @@ impl Write for Conn {
         Pin::new(&mut this.io).poll_write_vectored(cx, bufs)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use tokio::net::TcpListener;
+    use tower::Service;
+
+    use super::*;
+    use crate::resolve::Resolver;
+    use crate::ssrf::EgressPolicy;
+
+    fn connector() -> Connector {
+        Connector {
+            policy: Arc::new(EgressPolicy::default()),
+            trust: TrustClass::Operator,
+            tls: TlsProfile::default_profile().unwrap(),
+            connect_timeout: Duration::from_secs(2),
+            resolver: Resolver::System,
+            opened: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connects_to_the_pinned_loopback_address() {
+        // A literal destination resolves to itself, is validated, and the TCP connection goes
+        // to exactly that pinned address: the listener sees it, and the peer is loopback.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut connector = connector();
+        let uri: Uri = format!("http://{addr}/v1").parse().unwrap();
+        let conn = connector.call(uri).await.unwrap();
+        let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            accepted.0.local_addr().unwrap(),
+            addr,
+            "the listener the connector dialled"
+        );
+        match conn.into_stream() {
+            Stream::Plain(tcp) => {
+                assert_eq!(tcp.peer_addr().unwrap(), addr);
+                assert!(tcp.peer_addr().unwrap().ip().is_loopback());
+            }
+            Stream::Tls(_) => panic!("a plain http destination must not negotiate TLS"),
+        }
+        assert_eq!(connector.opened.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_metadata_destination_is_refused_before_any_connect() {
+        // The connector is where a followed redirect would land: the metadata address is
+        // denied by URL validation, so no connection is attempted.
+        let mut connector = connector();
+        let uri: Uri = "http://169.254.169.254/latest/meta-data/".parse().unwrap();
+        match connector.call(uri).await {
+            Err(ConnectFailure::Denied(Denied::AlwaysDenied)) => {}
+            other => panic!("expected AlwaysDenied, got {other:?}"),
+        }
+        assert_eq!(connector.opened.load(Ordering::SeqCst), 1);
+    }
+}

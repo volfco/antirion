@@ -64,3 +64,19 @@ impl Resolver {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn literal_hosts_resolve_to_themselves_without_dns() {
+        // The pinned-address path the connector uses for IP-literal destinations: lookup
+        // returns the literal with the caller's port, no DNS involved.
+        let v4 = Resolver::System.lookup("127.0.0.1", 8443).await.unwrap();
+        assert_eq!(v4, vec![SocketAddr::from(([127, 0, 0, 1], 8443))]);
+        let v6 = Resolver::System.lookup("::1", 8443).await.unwrap();
+        assert_eq!(v6, vec![SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 8443))]);
+        assert!(v4[0].ip().is_loopback() && v6[0].ip().is_loopback());
+    }
+}

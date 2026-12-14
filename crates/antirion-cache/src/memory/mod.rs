@@ -432,6 +432,40 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_is_no_hit_under_another_tenants_key() {
+        // Key derivation includes tenant scope, so a hit under one scope's key must not serve
+        // under another's, even when every other key input is identical.
+        use serde_json::json;
+
+        use crate::key::{KeyDoc, fingerprint, normalise};
+        let key_for = |project: &str| {
+            KeyDoc {
+                scope: vec!["project".into(), "o".into(), "t".into(), project.into()],
+                epochs: [0; 5],
+                namespace: String::new(),
+                endpoint: "openai.chat_completions".into(),
+                route: "r".into(),
+                route_fp: "f".into(),
+                guard_fp: fingerprint(&json!([])),
+                headers: Vec::new(),
+                query: Vec::new(),
+                body: normalise(
+                    "openai.chat_completions",
+                    &json!({"messages": [{"role": "user", "content": "x"}]}),
+                    &[],
+                ),
+            }
+            .key()
+        };
+        let (mine, theirs) = (key_for("p"), key_for("other-project"));
+        assert_ne!(mine, theirs);
+        let m = MemoryStore::new(1 << 20);
+        m.put(&mine, entry(10, 1_000_000), 0);
+        assert!(m.get(&mine, 1).is_some(), "own scope hits");
+        assert!(m.get(&theirs, 1).is_none(), "another tenant never hits");
+    }
+
+    #[test]
     fn expired_entries_are_not_served() {
         let m = MemoryStore::new(1 << 20);
         m.put("a", entry(1, 10), 0);
