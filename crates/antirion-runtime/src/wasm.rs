@@ -61,6 +61,18 @@ fn wanted(doc: &Value) -> Vec<(DocPath, OciRef, String)> {
         .collect()
 }
 
+/// Whether a registry-supplied token realm may be fetched: https anywhere, http only on
+/// loopback. The realm comes from the registry's 401 challenge, i.e. from a server the
+/// operator chose to pull code from but which does not get to aim gateway fetches at plain-
+/// http internal services.
+fn realm_ok(uri: &Uri) -> bool {
+    match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => matches!(uri.host(), Some("localhost" | "127.0.0.1" | "::1" | "[::1]")),
+        _ => false,
+    }
+}
+
 /// The `realm`, `service` and `scope` of a `Bearer` challenge.
 fn challenge(h: &HeaderMap) -> Option<String> {
     let v = h.get(WWW_AUTHENTICATE)?.to_str().ok()?;
@@ -136,6 +148,9 @@ impl Runtime {
             let realm: Uri = realm
                 .parse()
                 .map_err(|_| "the registry's token URL is not valid".to_owned())?;
+            if !realm_ok(&realm) {
+                return Err("the registry's token URL is not https".to_owned());
+            }
             let (status, _, token) = self.get(sec, realm, HeaderMap::new()).await?;
             if !status.is_success() {
                 return Err(format!("the registry's token endpoint answered {status}"));
@@ -216,6 +231,17 @@ mod tests {
         );
         h.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=x"));
         assert!(challenge(&h).is_none());
+    }
+
+    #[test]
+    fn registry_realms_must_be_https_off_loopback() {
+        let ok = |u: &str| realm_ok(&u.parse::<Uri>().unwrap());
+        assert!(ok("https://auth.docker.io/token"));
+        assert!(!ok("http://169.254.169.254/latest/meta-data/"));
+        assert!(!ok("http://10.0.0.5:5001/token"));
+        assert!(!ok("ftp://auth.example/token"));
+        assert!(ok("http://127.0.0.1:5001/token"));
+        assert!(ok("http://localhost:5001/token"));
     }
 
     #[test]
