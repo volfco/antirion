@@ -95,6 +95,8 @@ pub enum MailError {
     Tls(String),
     #[error("the mail server refused authentication")]
     Auth,
+    #[error("refusing to authenticate over a plaintext connection")]
+    PlaintextAuth,
     #[error("the mail server answered {code} to {command}")]
     Refused { command: &'static str, code: u16 },
     #[error("the mail server's answer cannot be read")]
@@ -110,7 +112,11 @@ impl MailError {
         match self {
             MailError::Connect(_) | MailError::Timeout | MailError::Protocol => true,
             MailError::Refused { code, .. } => (400..500).contains(code),
-            MailError::NoStartTls | MailError::Tls(_) | MailError::Auth | MailError::Message(_) => false,
+            MailError::NoStartTls
+            | MailError::Tls(_)
+            | MailError::Auth
+            | MailError::PlaintextAuth
+            | MailError::Message(_) => false,
         }
     }
 }

@@ -216,14 +216,21 @@ async fn tls<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// Connects to the first address of the host the guard allows, so the address checked is the one
-/// connected to.
+/// connected to. A plaintext connection carrying credentials (`Security::None` with a username)
+/// may only use resolved loopback addresses: the name check in configuration is not enough,
+/// because a loopback name can resolve elsewhere.
 async fn connect(server: &Server) -> Result<TcpStream, MailError> {
+    let credentials_loopback_only = server.security == Security::None && server.username.is_some();
     let addrs = tokio::net::lookup_host((server.host.as_str(), server.port))
         .await
         .map_err(|e| MailError::Connect(e.to_string()))?;
     let mut last = None;
     let mut refused = false;
     for addr in addrs {
+        if credentials_loopback_only && !addr.ip().is_loopback() {
+            refused = true;
+            continue;
+        }
         if server.allowed.as_ref().is_some_and(|allowed| !allowed(addr.ip())) {
             refused = true;
             continue;
@@ -243,6 +250,18 @@ async fn connect(server: &Server) -> Result<TcpStream, MailError> {
 /// Delivers one message to the server.
 pub async fn send(server: &Server, message: &Message) -> Result<(), MailError> {
     let data = message.render()?;
+    // Credentials never cross a plaintext connection, whatever the host name resolved to;
+    // connect() additionally pins such connections to resolved loopback addresses.
+    if server.security == Security::None && server.username.is_some() {
+        let loopback = server.host.eq_ignore_ascii_case("localhost")
+            || server
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(MailError::PlaintextAuth);
+        }
+    }
     let tcp = tokio::time::timeout(server.timeout, connect(server))
         .await
         .map_err(|_| MailError::Timeout)??;
@@ -376,6 +395,23 @@ mod tests {
             body: ".hidden line\nvisible".into(),
             date: "Mon, 05 Oct 2026 10:00:00 +0000".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn credentials_are_never_sent_over_plaintext_to_a_remote_host() {
+        let mut s = server(9, Security::None);
+        s.host = "192.0.2.1".into();
+        let err = send(&s, &message()).await.unwrap_err();
+        assert!(matches!(err, MailError::PlaintextAuth), "{err}");
+        assert!(!err.is_transient());
+        // Without credentials, plaintext to a remote host is a connection attempt, not this
+        // refusal (it fails to connect here because nothing listens).
+        let mut s = server(9, Security::None);
+        s.host = "192.0.2.1".into();
+        s.username = None;
+        s.password = None;
+        let err = send(&s, &message()).await.unwrap_err();
+        assert!(!matches!(err, MailError::PlaintextAuth), "{err}");
     }
 
     #[tokio::test]
