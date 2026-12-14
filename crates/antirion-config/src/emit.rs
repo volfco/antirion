@@ -5,7 +5,8 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-/// The YAML text of `v`.
+/// The YAML text of `v`. Callers that emit a configuration must pass a document already passed
+/// through [crate::secrets::redact]; this function does not redact anything itself.
 #[must_use]
 pub fn to_yaml(v: &Value) -> String {
     let mut out = String::new();

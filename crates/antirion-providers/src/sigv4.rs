@@ -85,7 +85,7 @@ fn percent_decode(s: &str) -> String {
             i += 3;
             continue;
         }
-        out.push(if b == b'+' { b' ' } else { b });
+        out.push(b);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()

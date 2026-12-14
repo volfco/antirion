@@ -93,9 +93,10 @@ pub(crate) fn resolved_string(doc: &Value, pointer: &str) -> anyhow::Result<Opti
     match doc.pointer(pointer).and_then(Value::as_str) {
         None => Ok(None),
         Some(raw) => Ok(Some(
-            antirion_config::secrets::expand(raw, &SystemSecrets)
-                .map_err(|e| anyhow!(e.0))?
-                .into_owned(),
+            antirion_config::secrets::expand(raw, &SystemSecrets).map_err(|e| {
+                anyhow!("startup secret `{pointer}`: {e}. Use `${{env:...}}` or `${{file:...}}` references here; external stores are read when the node starts.", e = e.0)
+            })?
+            .into_owned(),
         )),
     }
 }
@@ -269,12 +270,16 @@ fn sealer(doc: &Value, store_dir: &Path, no_config: Option<&NoConfig>) -> anyhow
     match std::fs::read(&file) {
         Ok(k) if k.len() == 32 => keys.push(k),
         Ok(_) => bail!("{} is not a 32-byte key", file.display()),
-        Err(_) if keys.is_empty() => {
-            let k = random_bytes(32)?;
-            write_private_bytes(&file, &k)?;
-            keys.push(k);
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if keys.is_empty() {
+                let k = random_bytes(32)?;
+                write_private_bytes(&file, &k)?;
+                keys.push(k);
+            }
         }
-        Err(_) => {}
+        Err(e) => {
+            return Err(anyhow!(e)).context(format!("reading {}", file.display()));
+        }
     }
     Ok(Sealer::new(&keys)?.with_configured(configured))
 }
@@ -418,7 +423,14 @@ pub async fn start(opts: ServeOptions) -> anyhow::Result<Node> {
         }
         (None, None) => serde_json::json!({"version": 1}),
     };
-    let static_view: StaticView = view(&doc).unwrap_or_default();
+    let static_view: StaticView = match view(&doc) {
+        Ok(v) => v,
+        Err(e) if opts.test_mode => {
+            tracing::warn!("the static settings view could not be read ({e}); loading defaults");
+            StaticView::default()
+        }
+        Err(e) => bail!("the static settings view could not be read: {e}"),
+    };
     let cluster = static_view.cluster.mode.as_deref() == Some("cluster");
     if cluster && opts.test_mode {
         bail!("test mode is refused in cluster mode");

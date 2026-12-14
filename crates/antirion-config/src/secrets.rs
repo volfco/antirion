@@ -219,16 +219,26 @@ fn expand_value(
     }
 }
 
-/// A copy of `doc` with every literal at a secret path replaced by [`REDACTED`].
+/// A copy of `doc` with every literal at a secret path replaced by [`REDACTED`]. Containers at a
+/// secret path are redacted member by member, recursively.
 #[must_use]
 pub fn redact(doc: &Value, secret_paths: &[DocPath]) -> Value {
+    fn redact_at(slot: &mut Value) {
+        match slot {
+            Value::String(s) => {
+                if !has_reference(s) {
+                    *s = REDACTED.to_owned();
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(redact_at),
+            Value::Object(o) => o.values_mut().for_each(redact_at),
+            other => *other = Value::String(REDACTED.to_owned()),
+        }
+    }
     let mut out = doc.clone();
     for path in secret_paths {
-        if let Some(slot) = path.get_mut(&mut out)
-            && let Value::String(s) = slot
-            && !has_reference(s)
-        {
-            *slot = Value::String(REDACTED.to_owned());
+        if let Some(slot) = path.get_mut(&mut out) {
+            redact_at(slot);
         }
     }
     out

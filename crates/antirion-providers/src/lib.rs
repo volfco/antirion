@@ -47,7 +47,7 @@ pub use crate::request::{Authorized, ClientAnthropic, Prepared, UpstreamCall, Up
 pub use crate::sigv4::AwsCredentials;
 
 /// How the gateway authenticates to a provider.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum UpstreamAuth {
     /// A header carrying a configured key, e.g. `Authorization: Bearer <key>`.
     Header {
@@ -69,6 +69,12 @@ pub enum UpstreamAuth {
     Azure(Arc<AzureSource>),
     /// A method this build does not implement; requests to the provider fail.
     Unsupported(String),
+}
+
+impl std::fmt::Debug for UpstreamAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.method())
+    }
 }
 
 impl UpstreamAuth {
@@ -96,8 +102,17 @@ impl UpstreamAuth {
     }
 }
 
+impl std::fmt::Debug for ProviderKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderKey")
+            .field("name", &self.name)
+            .field("weight", &self.weight)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One named credential of a provider, as the header that carries it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProviderKey {
     pub name: String,
     pub weight: u32,
@@ -139,8 +154,21 @@ pub struct AnthropicSettings {
     pub beta: Vec<String>,
 }
 
+impl std::fmt::Debug for ProviderRt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRt")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("enabled", &self.enabled)
+            .field("method", &self.auth.method())
+            .field("keys", &self.keys.len())
+            .field("headers", &(&self.required.len() + self.headers.len()))
+            .finish_non_exhaustive()
+    }
+}
+
 /// A compiled provider.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProviderRt {
     pub name: String,
     pub kind: ProviderType,

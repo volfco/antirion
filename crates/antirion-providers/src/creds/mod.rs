@@ -71,11 +71,20 @@ pub enum CredError {
 }
 
 /// An access token; times are Unix seconds on the gateway clock.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Token {
     pub(crate) value: String,
     pub(crate) issued: i64,
     pub(crate) expires: i64,
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Token")
+            .field("issued", &self.issued)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Token {

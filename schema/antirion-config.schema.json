@@ -426,7 +426,8 @@
         "$ref": "#/$defs/HeaderName"
       },
       "additionalProperties": {
-        "$ref": "#/$defs/HeaderValue"
+        "$ref": "#/$defs/HeaderValue",
+        "x-secret": true
       }
     },
     "StringMap": {
