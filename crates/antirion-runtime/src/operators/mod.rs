@@ -78,6 +78,11 @@ pub enum IdentityError {
     Internal,
 }
 
+/// Most throttle keys kept at once; beyond it, expired entries are swept and then the
+/// least-recently-active ones evicted, so rotating source addresses cannot grow the map
+/// without bound.
+const MAX_THROTTLE_KEYS: usize = 100_000;
+
 /// Node-local state of the console's identity features.
 #[derive(Debug, Default)]
 pub struct ConsoleState {
@@ -89,11 +94,32 @@ pub struct ConsoleState {
     pub ticker: Mutex<Option<(UtcMicros, Value)>>,
 }
 
+/// Bounds the attempts map under `map`'s lock: drops entries whose newest attempt is outside
+/// the window, then (only if still at the cap) evicts least-recently-active entries.
+fn bound_attempts(map: &mut HashMap<String, VecDeque<UtcMicros>>, now: UtcMicros, window: Duration) {
+    if map.len() < MAX_THROTTLE_KEYS {
+        return;
+    }
+    let start = now.0.saturating_sub(micros(window));
+    map.retain(|_, list| list.back().is_some_and(|t| t.0 > start));
+    while map.len() >= MAX_THROTTLE_KEYS {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, list)| list.back().map_or(i64::MIN, |t| t.0))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+}
+
 impl ConsoleState {
     /// Records one attempt under `key` and says how long to wait when more than `max` fall within
     /// `window`.
     pub fn throttle(&self, key: &str, now: UtcMicros, max: u32, window: Duration) -> Option<Duration> {
         let mut map = self.attempts.lock();
+        bound_attempts(&mut map, now, window);
         let list = map.entry(key.to_owned()).or_default();
         let start = now.0.saturating_sub(micros(window));
         while list.front().is_some_and(|t| t.0 <= start) {
@@ -374,6 +400,28 @@ mod tests {
         assert_eq!(two_figures(99), 99);
         assert_eq!(two_figures(0), 0);
         assert_eq!(two_figures(995), 1_000);
+    }
+
+    #[test]
+    fn throttle_keys_are_bounded_under_key_rotation() {
+        let s = ConsoleState::default();
+        let w = Duration::from_secs(60);
+        let t0 = UtcMicros(1_000_000_000);
+        // Rotate through far more keys than the cap, all within the window.
+        for i in 0..(MAX_THROTTLE_KEYS + 1_000) {
+            assert!(s.throttle(&format!("ip-{i}"), t0, 3, w).is_none());
+        }
+        assert!(s.attempts.lock().len() <= MAX_THROTTLE_KEYS);
+        // The most recent key is still tracked (its next attempts count).
+        let last = format!("ip-{}", MAX_THROTTLE_KEYS + 999);
+        assert!(s.over(&last, t0, 1, w).is_some());
+        // Expired entries are swept when the bound is hit later.
+        let later = UtcMicros(t0.0 + 3_600_000_000);
+        for i in 0..(MAX_THROTTLE_KEYS + 10) {
+            assert!(s.throttle(&format!("late-{i}"), later, 3, w).is_none());
+        }
+        assert!(s.attempts.lock().len() <= MAX_THROTTLE_KEYS);
+        assert!(s.over("ip-0", later, 1, w).is_none());
     }
 
     #[test]
