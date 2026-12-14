@@ -117,10 +117,18 @@ impl Cluster {
 }
 
 impl Runtime {
-    /// Serves the local snapshot persisted at `persisted_at` until the store returns: its keys count
-    /// as verified then. Budget rebuilds read the store's ledger once it answers.
+    /// Serves the local snapshot persisted at `persisted_at` until the store returns: exactly
+    /// the snapshot's credentials count as verified then, for the outage grace. Budget rebuilds
+    /// read the store's ledger once it answers.
     pub fn started_from_snapshot(&self, persisted_at: UtcMicros) {
-        self.state.verified.assume_all(persisted_at);
+        let snap = self.gens.load();
+        let kids = snap.identity.keys_by_kid.keys().cloned().chain(
+            snap.identity
+                .imported
+                .keys()
+                .map(|digest| format!("sha256:{digest}")),
+        );
+        self.state.verified.assume_kids(persisted_at, kids);
     }
 }
 

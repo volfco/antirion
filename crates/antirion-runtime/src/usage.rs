@@ -86,12 +86,12 @@ impl KeyUsage {
 }
 
 /// When each credential, by kid, last passed verification while the store was reachable. A node
-/// that started from its local snapshot counts every credential of it as verified when the snapshot
-/// was persisted.
+/// that started from its local snapshot seeds exactly the snapshot's credentials as verified
+/// when the snapshot was persisted; a kid that was never recorded and is not in the snapshot
+/// is never within grace.
 #[derive(Debug, Default)]
 pub struct Verifications {
     last: Mutex<HashMap<String, UtcMicros>>,
-    floor: Mutex<Option<UtcMicros>>,
 }
 
 impl Verifications {
@@ -105,18 +105,22 @@ impl Verifications {
         }
     }
 
-    /// Every credential counts as verified at `at` at least.
-    pub fn assume_all(&self, at: UtcMicros) {
-        let mut floor = self.floor.lock();
-        *floor = Some(floor.map_or(at, |f| f.max(at)));
+    /// Credentials `kids` of a persisted snapshot count as verified at `at` (never moving a
+    /// kid's time backwards, and never inventing one the snapshot does not contain).
+    pub fn assume_kids(&self, at: UtcMicros, kids: impl IntoIterator<Item = String>) {
+        let mut last = self.last.lock();
+        for kid in kids {
+            let entry = last.entry(kid).or_insert(at);
+            if at.0 > entry.0 {
+                *entry = at;
+            }
+        }
     }
 
     /// Whether `kid` passed verification less than `grace` before `now`.
     #[must_use]
     pub fn within(&self, kid: &str, now: UtcMicros, grace: std::time::Duration) -> bool {
-        let last = self.last.lock().get(kid).copied();
-        let floor = *self.floor.lock();
-        let Some(at) = last.max(floor) else {
+        let Some(at) = self.last.lock().get(kid).copied() else {
             return false;
         };
         let grace_us = i64::try_from(grace.as_micros()).unwrap_or(i64::MAX);
@@ -150,12 +154,15 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_time_counts_for_every_credential() {
+    fn a_snapshot_time_counts_only_for_the_snapshot_s_credentials() {
         let v = Verifications::default();
-        v.assume_all(UtcMicros(5_000_000));
+        v.assume_kids(UtcMicros(5_000_000), ["in-snapshot".to_owned()]);
         let grace = Duration::from_secs(1);
-        assert!(v.within("any", UtcMicros(5_500_000), grace));
-        assert!(!v.within("any", UtcMicros(6_000_000), grace));
+        assert!(v.within("in-snapshot", UtcMicros(5_500_000), grace));
+        assert!(!v.within("in-snapshot", UtcMicros(6_000_000), grace));
+        // A kid the snapshot does not contain is never within grace, at any time.
+        assert!(!v.within("never-verified", UtcMicros(5_500_000), grace));
+        assert!(!v.within("never-verified", UtcMicros(0), grace));
         v.record("k", UtcMicros(7_000_000));
         assert!(v.within("k", UtcMicros(7_500_000), grace));
     }
