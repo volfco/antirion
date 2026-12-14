@@ -1,8 +1,11 @@
-//! TLS to PostgreSQL as the connection URL's `sslmode` and `sslrootcert` ask, with libpq's meaning:
-//! `disable` never encrypts; `allow` and `prefer` (the default) encrypt when the server offers it,
-//! without verifying; `require` encrypts without verifying, unless `sslrootcert` names a CA file,
-//! when it verifies as `verify-ca` does; `verify-ca` checks the certificate chain against the
-//! bundled web PKI roots plus `sslrootcert`; `verify-full` also checks the host name.
+//! TLS to PostgreSQL as the connection URL's `sslmode` and `sslrootcert` ask, with libpq's meaning
+//! for the named modes: `disable` never encrypts; `allow` and `prefer` encrypt when the server
+//! offers it, without verifying; `require` encrypts without verifying, unless `sslrootcert` names
+//! a CA file, when it verifies as `verify-ca` does; `verify-ca` checks the certificate chain
+//! against the bundled web PKI roots plus `sslrootcert`; `verify-full` also checks the host name.
+//! When the URL names no mode the store defaults to `verify-ca`: the store holds every secret,
+//! so an absent choice must not become unverified or plaintext-capable. Operators who truly need
+//! a weaker mode write it in the URL where it can be seen.
 //! `sslrootcert=system` means the bundled roots alone.
 
 use std::future::Future;
@@ -109,7 +112,7 @@ fn take_tls_params(url: &str) -> Result<(String, Option<String>, Option<String>)
 pub(crate) fn parse(url: &str) -> Result<(Config, PgTls), StoreError> {
     let (rest, mode, root) = take_tls_params(url)?;
     let mut config: Config = rest.parse().map_err(|_| invalid("not a valid PostgreSQL URL"))?;
-    let (ssl_mode, mut verify) = match mode.as_deref().unwrap_or("prefer") {
+    let (ssl_mode, mut verify) = match mode.as_deref().unwrap_or("verify-ca") {
         "disable" => (SslMode::Disable, Verify::Nothing),
         "allow" | "prefer" => (SslMode::Prefer, Verify::Nothing),
         "require" => (SslMode::Require, Verify::Nothing),
@@ -370,8 +373,9 @@ mod tests {
             let (config, _) = parse(&format!("postgres://db/x?sslmode={mode}")).unwrap();
             assert_eq!(config.get_ssl_mode(), want, "{mode}");
         }
+        // No sslmode: verified TLS by default, never silent plaintext or accept-any-cert.
         let (config, _) = parse("postgres://db/x").unwrap();
-        assert_eq!(config.get_ssl_mode(), SslMode::Prefer);
+        assert_eq!(config.get_ssl_mode(), SslMode::Require);
         assert!(parse("postgres://db/x?sslmode=sometimes").is_err());
         assert!(parse("postgres://db/x?sslmode=verify-ca&sslrootcert=/no/such/file").is_err());
     }

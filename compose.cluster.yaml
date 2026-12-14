@@ -25,7 +25,10 @@ x-gateway: &gateway
   environment:
     ANTIRION_BOOTSTRAP_TOKEN: ${ANTIRION_BOOTSTRAP_TOKEN:?set ANTIRION_BOOTSTRAP_TOKEN in .env (at least 32 characters)}
     ANTIRION_ENCRYPTION_KEY: ${ANTIRION_ENCRYPTION_KEY:?set ANTIRION_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
-    ANTIRION_POSTGRES_URL: postgres://antirion:antirion@postgres:5432/antirion
+    # sslmode=disable: the bundled postgres service has no TLS certificate; this link stays
+    # inside the compose network. Point ANTIRION_POSTGRES_URL at a CA-verified endpoint
+    # (sslmode=verify-ca&sslrootcert=…) for anything beyond local composition.
+    ANTIRION_POSTGRES_URL: postgres://antirion:antirion@postgres:5432/antirion?sslmode=disable
     ANTIRION_VALKEY_URL: redis://valkey:6379/0
   # Compose does not recreate a container when only its startup file below changes: these
   # values, the file's inputs, make it.
