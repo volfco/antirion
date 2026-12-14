@@ -244,12 +244,13 @@ async fn one(
 /// Asks Model `model` on behalf of a guardrail: the first usable deployment that fits, then the
 /// next on failure, each bounded by `timeout`. Its usage is not settled on the request.
 pub(crate) async fn ask_for_guardrail(
-    rt: &antirion_runtime::Runtime,
-    snap: &antirion_runtime::Snapshot,
+    rt: &std::sync::Arc<antirion_runtime::Runtime>,
+    snap: &std::sync::Arc<antirion_runtime::Snapshot>,
     request_id: &antirion_core::RequestId,
     model: &str,
     q: Question<'_>,
     timeout: Duration,
+    mut settle: Option<(crate::account::ShadowFacts, u32)>,
 ) -> Result<Answer, String> {
     let resolved = snap
         .routing
@@ -308,10 +309,23 @@ pub(crate) async fn ask_for_guardrail(
         let raw = collect(resp.body, MAX_ANSWER)
             .await
             .map_err(|_| "the answer could not be read".to_owned())?;
+        let v: Value = serde_json::from_slice(&raw).map_err(|_| "the answer is not JSON".to_owned())?;
+        if let Some((facts, line)) = settle.as_mut() {
+            charge_aux(
+                rt,
+                snap,
+                facts,
+                d,
+                status,
+                Some(&v),
+                antirion_limits::ledger::Purpose::Guardrail,
+                *line,
+            );
+            *line = line.saturating_add(1);
+        }
         if !(200..300).contains(&status) {
             return Err(format!("the model answered with status {status}"));
         }
-        let v: Value = serde_json::from_slice(&raw).map_err(|_| "the answer is not JSON".to_owned())?;
         return read(&v, q, anthropic).ok_or_else(|| "the answer is malformed".to_owned());
     }
     Err(last)
@@ -319,41 +333,72 @@ pub(crate) async fn ask_for_guardrail(
 
 /// Settles the call's usage as an auxiliary line of the request: priced at once, its cost added to
 /// the request's record, then charged to the budgets off the request's path.
-fn settle(cx: &Ctx, d: &DeploymentRt, status: u16, v: Option<&Value>, asker: Asker) {
-    let Some(facts) = cx.account.shadow_facts() else {
-        return;
-    };
+/// Ledger line numbers of guardrail-model calls start here, past the on-request lines.
+pub(crate) const FIRST_GUARD_LINE: u32 = 700;
+
+/// Charges an auxiliary call of the request: a ledger line (priced at once) plus the budget
+/// charges, off the request path. The request record is updated when the caller has it.
+pub(crate) fn charge_aux(
+    rt: &std::sync::Arc<antirion_runtime::Runtime>,
+    snap: &std::sync::Arc<antirion_runtime::Snapshot>,
+    facts: &crate::account::ShadowFacts,
+    d: &DeploymentRt,
+    status: u16,
+    v: Option<&Value>,
+    purpose: antirion_limits::ledger::Purpose,
+    line: u32,
+) -> (Nusd, CostStatus) {
     let usage = v.map(crate::apis::usage_of).filter(|u| !u.is_empty());
     let raw = v.and_then(|v| v.get("usage")).cloned();
-    let Some(d) = cx.snap.providers.deployments.get(&d.name) else {
-        return;
-    };
     let call = ShadowCall {
         deployment: d,
-        line: asker.line(),
+        line,
         answered: (200..300).contains(&status),
         usage,
         raw,
         e_in: 0,
-        purpose: asker.purpose,
+        purpose,
     };
-    let line = auxiliary_line(&cx.snap, &facts, &call, cx.rt.now());
-    let (cost, cost_status) = (line.billed.or(line.cost).unwrap_or(Nusd::ZERO), line.cost_status);
+    let l = auxiliary_line(snap, facts, &call, rt.now());
+    let cost = l.billed.or(l.cost).unwrap_or(Nusd::ZERO);
+    let status_out = l.cost_status;
+    let facts = facts.clone();
+    let snap = std::sync::Arc::clone(snap);
+    let shutdown = rt.shutdown.clone();
+    let caller = std::sync::Arc::clone(rt);
+    let inside = std::sync::Arc::clone(rt);
+    caller.tasks.spawn(async move {
+        tokio::select! {
+            () = shutdown.cancelled() => {}
+            _ = charge_line(&inside, &snap, &facts, purpose, l) => {}
+        }
+    });
+    (cost, status_out)
+}
+
+fn settle(cx: &Ctx, d: &DeploymentRt, status: u16, v: Option<&Value>, asker: Asker) {
+    let Some(facts) = cx.account.shadow_facts() else {
+        return;
+    };
+    let Some(d) = cx.snap.providers.deployments.get(&d.name) else {
+        return;
+    };
+    let (cost, cost_status) = charge_aux(
+        &cx.rt,
+        &cx.snap,
+        &facts,
+        d,
+        status,
+        v,
+        asker.purpose,
+        asker.line(),
+    );
     cx.log.update(|r| {
         let (sum, worst) = r.auxiliary.unwrap_or((Nusd::ZERO, CostStatus::Exact));
         r.auxiliary = Some((
             Nusd(sum.0.saturating_add(cost.0)),
             less_certain(worst, cost_status),
         ));
-    });
-    let (rt, snap) = (std::sync::Arc::clone(&cx.rt), std::sync::Arc::clone(&cx.snap));
-    let shutdown = rt.shutdown.clone();
-    let tracked = std::sync::Arc::clone(&rt);
-    tracked.tasks.spawn(async move {
-        tokio::select! {
-            () = shutdown.cancelled() => {}
-            _ = charge_line(&rt, &snap, &facts, asker.purpose, line) => {}
-        }
     });
 }
 

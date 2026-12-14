@@ -647,7 +647,7 @@ mod tests {
         let accounts = Accounts::new(clock.clone(), "n");
         let p = policies("lifetime");
         let b = named_budget(&p, Level::Key, "k", "b", &[], None).unwrap();
-        accounts.record(vec![line("r1", UtcMicros(10), b.identity, 950_000_000)]);
+        accounts.record(vec![line("r1", UtcMicros(10), b.identity, 940_000_000)]);
         let price = Price::parse(&json!({"input": "0", "output": "10000.00"})).unwrap();
         let cands = [Some(&price)];
         let input = |uid: u128, out: u64| AdmitInput {
@@ -688,7 +688,7 @@ mod tests {
             .await;
         assert!(!report.queued);
         let st = accounts.budget_state(&b, clock.now()).await.unwrap();
-        assert_eq!((st.view.spent, st.view.reserved), (960_000_000, 0));
+        assert_eq!((st.view.spent, st.view.reserved), (950_000_000, 0));
         assert_eq!(accounts.partitions_of(Level::Key, "k", "b"), vec![Vec::new()]);
     }
 }

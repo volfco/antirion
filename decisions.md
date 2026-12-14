@@ -95,3 +95,23 @@
 - **Scope (major)** (`d3d0c24`, `a79351f`, `18fb88f`, `6d96e6f`, `9d85fcb`, `1ba23a6`, `121c3bb`)
 - **Decision**: Credential-class URLs reach metadata addrs via always-denied rules; MCP SSE events must stay on the server's origin; `token_url` is https-only off loopback with `expires_in` clamped; OpenAPI request URLs cannot change origin or traverse; registry realms must be https off loopback; PostgreSQL verifies certificates by default; SMTP refuses AUTH over plaintext off resolved loopback.
 - **Reasoning**: These were credential-bearing requests that could be steered to metadata endpoints or internal hosts, or intercepted by MITM; each fix keeps the request inside operator-declared trust boundaries.
+
+## 2026-12-13 — Money and limits: bounds, degradations and shadow charging reworked
+
+- **Scope (major)** (`crates/antirion-limits/src/{cost,estimate,plan,engine,degraded,shadow}.rs`)
+- **Choices considered** (per finding): worst_case — max-rate single ceil vs per-class ceil vs tier-aware elementwise max with nUSD-per-class cushions (chosen: max across ALL tiers for each class, `n` nonzero classes cushioning nUSD; bound ≥ any split's realizable charge without multiplicative over-reservation); `degrade()` — mutations before error vs two-phase (chosen two-phase: compute into locals, mutate the reservation only when the attempt is admitted); `admit_attempt()` timeout — fall straight to degrade vs one retry mirroring `open_with_attempt` (chosen retry once within the request deadline); local-share budgets — trust stale synced remainder vs cap at quota/node_count (chosen cap: `min(synced, quota/m)` reads fresh-or-conservative); shadow charges — fixed `Rule::Budget` vs the budget's own counting rule (chosen `BudgetDecl::rule(quota, now)` — rolling budgets charge rolling counters); end_user — `Some` values containing `/` break project scoping (chosen: `/` is refused everywhere; digit-wrapping IDs hash to `sha256:<hex>`); concurrency admission — 1 slot vs `hedge` slots (chosen hedge: a hedged request keeps hedge attempts outstanding).
+- **Decision**: All six findings fixed; tests updated to the tightened semantics (x-test micro-dollar cushion is part of `usd_rho` now).
+- **Reasoning**: The review required admission bounds ≥ any realizable charge and refused attempts not to be charged; the prior tests assumed the old family of loose bounds.
+
+## 2026-12-13 — Settlement coverage: fan-out siblings, auxiliary guardrail Model calls, batch order
+
+- **Scope (major)** (`crates/antirion-pipeline/src/{fanout,internal,guardsvc,external,guard,batches}.rs`)
+- **Choices considered**: fan-out partial-failure paths — record usage via `pending_error_usage` on failure (chosen: charge cumulative sibling usage through `failed_partial` on every partial-failure return); off-request Model calls of guardrails (moderation, judge, embed/chat classifier) — settle as auxiliary ledger lines with purpose `guardrail` (chosen: ledger lines 700+ per request, off the request path, carrying `ShadowFacts`; used existing `charge_line` machinery with `Purpose::Guardrail`); batch — persist `settled=true` before vs after usage extraction (chosen after: a failed output fetch leaves the batch unsettled so it is retried; the single-winner swap still arbitrates exactly-once between concurrent pollers).
+- **Decision**: All three findings fixed. The full guardrail classifier call now writes an auxiliary line (test `request_accounting` shows `cache_embedding` purposes).
+- **Reasoning**: Every attempt that generated tokens must settle, and a crash must not permanently lose batch usage.
+
+## 2026-12-13 — Integration expectations follow the settlement fail-closed semantics
+
+- **Scope (minor)** (`crates/antirion/tests/request_accounting.rs`)
+- The review-fix round made a missing `per_request` rate produce `Approximate` rather than silent zero; the accounting fixture priced chat/embed deployments without `per_request`, which broke two `Exact` expectations. Added `"per_request": "0"` to both fixture deployments instead of weakening the assertion.
+- **Reasoning**: The fail-closed semantics are wanted; the fixture prices a complete call.

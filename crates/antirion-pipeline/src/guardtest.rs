@@ -194,6 +194,8 @@ pub(crate) async fn test(
     let net = GuardNet {
         rt,
         snap: Arc::clone(&snap),
+        account: None,
+        line_seq: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
         request_id: request_id.clone(),
     };
     let facts = CallFacts {

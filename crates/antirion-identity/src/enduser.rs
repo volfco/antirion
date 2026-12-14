@@ -9,8 +9,8 @@ const MAX_LEN: usize = 256;
 /// would break the scoping boundary, so it is refused.
 #[must_use]
 pub fn from_header(value: &[u8]) -> Option<String> {
-    let valid = (1..=MAX_LEN).contains(&value.len())
-        && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'/');
+    let valid =
+        (1..=MAX_LEN).contains(&value.len()) && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'/');
     valid.then(|| String::from_utf8_lossy(value).into_owned())
 }
 

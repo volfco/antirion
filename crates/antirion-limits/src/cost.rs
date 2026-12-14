@@ -244,8 +244,9 @@ pub struct FixedUnits {
 }
 
 /// The worst-case billed cost of a request on one deployment, in nUSD, before the hedging factor:
-/// `ceil(multiplier × (per_request + fixed + (E_in·Rin + E_out·Rout) / 10⁶))`, with the tier chosen
-/// by `E_in` and the rates the largest over the classes the request can incur.
+/// `ceil(multiplier × (per_request + fixed + Σ_class ceil(E·Rclass)))`. The settled call's tier is
+/// unknown at admission, so every tier is considered and each class the request can incur is
+/// rounded up on its own (settlement rounds per component).
 pub fn worst_case(
     price: &Price,
     e_in: u64,
@@ -254,16 +255,24 @@ pub fn worst_case(
     fixed: &FixedUnits,
     multiplier: Dec,
 ) -> Result<u128, CostOverflow> {
-    let rates = price.rates_for(e_in);
-    let max_rate = |classes: &[Class]| {
-        classes
+    let overlays: Vec<Rates> = std::iter::once(price.base.clone())
+        .chain(price.tiers.iter().map(|t| price.base.overlaid(&t.rates)))
+        .collect();
+    let class_rate = |c: Class| -> Dec {
+        overlays
             .iter()
-            .map(|c| rates.resolve(Rate::of_class(*c)).0)
+            .map(|o| o.resolve(Rate::of_class(c)).0)
             .max()
             .unwrap_or(Dec::ZERO)
     };
-    let r_in = max_rate(&incurs.input);
-    let r_out = max_rate(&incurs.output);
+    // One cushion of 1 nUSD per incurring class keeps this bound over settlement's per-component
+    // rounding for any split of E_in/E_out across the classes.
+    let side = |e: u64, classes: &[Class]| -> Result<u128, CostOverflow> {
+        let max_rate = classes.iter().map(|c| class_rate(*c)).max().unwrap_or(Dec::ZERO);
+        let nz = classes.iter().filter(|c| class_rate(**c) > Dec::ZERO).count() as u128;
+        let a = mul(u128::from(e), max_rate.0)?;
+        add(a, mul(u128::from(nz), ATTO_PER_NUSD)?)
+    };
     let mut units = Units {
         requests: 1,
         characters_in: fixed.characters_in,
@@ -272,11 +281,13 @@ pub fn worst_case(
     if let Some((n, key)) = &fixed.images {
         units.images.insert(key.clone(), *n);
     }
-    let (unit, _) = unit_atto(&rates, &units, fixed.per_call)?;
-    let tokens = add(mul(u128::from(e_in), r_in.0)?, mul(u128::from(e_out), r_out.0)?)?;
-    let atto = add(unit, tokens)?;
+    let (unit, _) = unit_atto(&price.rates_for(e_in), &units, fixed.per_call)?;
+    let tokens = add(
+        add(unit, side(e_in, &incurs.input)?)?,
+        side(e_out, &incurs.output)?,
+    )?;
     ceil_div(
-        mul(atto, multiplier.0)?,
+        mul(tokens, multiplier.0)?,
         mul(ATTO_PER_NUSD, crate::money::DEC_ONE)?,
     )
     .ok_or(CostOverflow)
@@ -456,7 +467,7 @@ mod tests {
             Dec::ONE,
         )
         .unwrap();
-        assert_eq!(Nusd::from_units(rho).to_usd_string(), "1");
+        assert_eq!(Nusd::from_units(rho).to_usd_string(), "1.000000002");
         let free = worst_case(
             &p,
             50,

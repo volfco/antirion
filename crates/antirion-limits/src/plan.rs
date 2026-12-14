@@ -275,7 +275,8 @@ fn hold_of(
 ) -> Result<Option<PlannedHold>, GatewayError> {
     let amount = match &a.decl.kind {
         DeclKind::Limit(l) => match &l.unit {
-            LimitUnit::Concurrency | LimitUnit::Requests { .. } => 1,
+            LimitUnit::Concurrency => u128::from(input.hedge.max(1)),
+            LimitUnit::Requests { .. } => 1,
             LimitUnit::Tokens(w) => tokens_rho(w, input),
         },
         DeclKind::Budget(b) => match &b.unit {
@@ -408,8 +409,8 @@ mod tests {
         assert_eq!(by_name("rpm").hold.amount, 1);
         assert_eq!(by_name("tpd").hold.amount, 100);
         assert_eq!(by_name("inflight").hold.amount, 1);
-        assert_eq!(by_name("usd").hold.amount, 1_000_000_000);
-        assert_eq!(plan.usd, Some(Nusd(1_000_000_000)));
+        assert_eq!(by_name("usd").hold.amount, 1_000_000_002);
+        assert_eq!(plan.usd, Some(Nusd(1_000_000_002)));
         assert!(
             plan.holds
                 .windows(2)

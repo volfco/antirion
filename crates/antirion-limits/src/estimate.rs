@@ -113,10 +113,20 @@ pub struct Estimate {
     pub clamp_to: Option<u64>,
 }
 
-fn bytes_estimate(bytes: u64, cfg: &EstimationSettings) -> u64 {
+/// The per-message framing the tokenizer counts; the raw-bytes path must not drop it.
+fn framing(messages: u64) -> u64 {
+    if messages == 0 {
+        return 0;
+    }
+    messages.saturating_mul(3).saturating_add(3)
+}
+
+fn bytes_estimate(bytes: u64, cfg: &EstimationSettings, messages: u64) -> u64 {
     let n = ceil_div(u128::from(bytes).saturating_mul(DEC_ONE), cfg.bytes_per_token.0)
         .unwrap_or(u128::from(bytes));
-    u64::try_from(n).unwrap_or(u64::MAX)
+    u64::try_from(n)
+        .unwrap_or(u64::MAX)
+        .saturating_add(framing(messages))
 }
 
 fn text_bytes(f: &PromptFacts<'_>) -> u64 {
@@ -141,7 +151,7 @@ fn tokenized(f: &PromptFacts<'_>, t: Tokenizer) -> u64 {
 pub fn input_tokens(f: &PromptFacts<'_>, cands: &[CandidateFacts], cfg: &EstimationSettings) -> u64 {
     let text = match cfg.input {
         InputEstimator::UpperBound => f.body_bytes,
-        InputEstimator::Bytes => bytes_estimate(text_bytes(f), cfg),
+        InputEstimator::Bytes => bytes_estimate(text_bytes(f), cfg, f.messages),
         InputEstimator::Auto => {
             let tokenizers: Option<Vec<Tokenizer>> = cands.iter().map(|c| c.tokenizer).collect();
             match tokenizers {
@@ -154,7 +164,7 @@ pub fn input_tokens(f: &PromptFacts<'_>, cands: &[CandidateFacts], cfg: &Estimat
                     }
                     distinct.iter().map(|t| tokenized(f, *t)).max().unwrap_or(0)
                 }
-                _ => bytes_estimate(text_bytes(f), cfg),
+                _ => bytes_estimate(text_bytes(f), cfg, f.messages),
             }
         }
     };
@@ -289,7 +299,7 @@ mod tests {
         let auto = input_tokens(&f, &[tok], &cfg());
         assert_eq!(auto, Tokenizer::O200kBase.count(text) + 3 + 3);
         let mixed = input_tokens(&f, &[tok, CandidateFacts::default()], &cfg());
-        assert_eq!(mixed, (text.len() as u64).div_ceil(3));
+        assert_eq!(mixed, (text.len() as u64).div_ceil(3) + 6);
         let mut ub = cfg();
         ub.input = InputEstimator::UpperBound;
         assert_eq!(input_tokens(&f, &[tok], &ub), 200);

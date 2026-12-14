@@ -172,8 +172,8 @@ impl Gateway {
                 "oa": {"type": "openai", "base_url": format!("http://{mock_addr}/v1"), "auth": {"api_key": "sk-up"}}
             },
             "deployments": {
-                "chat": {"provider": "oa", "model": "up-gpt", "price": {"input": "1", "cache_read": "1", "output": "2"}},
-                "embed": {"provider": "oa", "model": "up-embed", "price": {"input": "1", "cache_read": "1", "output": "2"}}
+                "chat": {"provider": "oa", "model": "up-gpt", "price": {"input": "1", "cache_read": "1", "output": "2", "per_request": "0"}},
+                "embed": {"provider": "oa", "model": "up-embed", "price": {"input": "1", "cache_read": "1", "output": "2", "per_request": "0"}}
             },
             "models": {
                 "gpt": {"target": {"deployment": "chat"}},

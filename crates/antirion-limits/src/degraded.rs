@@ -235,16 +235,18 @@ pub fn local_share(h: &Hold, m: u32, budget_remaining: Option<u128>) -> Option<(
             };
             1
         }
-        Rule::Budget { period, .. } => {
+        // A synced remainder can be stale-high: cap the local share at what this node may take
+        // (quota/m) so nodes do not overspend against a number nobody confirmed.
+        Rule::Budget { period, amount } => {
             local.rule = Rule::Budget {
-                amount: budget_remaining?,
+                amount: budget_remaining?.min(u128::from(*amount) / m),
                 period: *period,
             };
             m
         }
         Rule::Rolling(w) => {
             local.rule = Rule::Rolling(crate::math::Window {
-                limit: u64::try_from(budget_remaining?).unwrap_or(u64::MAX),
+                limit: u64::try_from(budget_remaining?.min(u128::from(w.limit) / m)).unwrap_or(u64::MAX),
                 ..*w
             });
             m
@@ -400,7 +402,7 @@ mod tests {
             (
                 4,
                 Rule::Budget {
-                    amount: 7,
+                    amount: 5,
                     period: PeriodBounds {
                         start: UtcMicros(0),
                         end: None

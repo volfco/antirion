@@ -256,7 +256,7 @@ async fn usd_budget_admits_exactly_and_settles_to_the_ledger_amount() {
         }
     }
     assert_eq!(admitted.len(), 3);
-    assert_eq!(admitted[0].usd, Some(Nusd(1_000_000_000)));
+    assert_eq!(admitted[0].usd, Some(Nusd(1_000_000_002)));
     for r in &admitted {
         e.settle(r, &settled(10, 100_000_000)).await;
     }

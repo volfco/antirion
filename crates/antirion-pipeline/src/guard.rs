@@ -318,6 +318,8 @@ impl RequestGuard {
             net: GuardNet {
                 rt: Arc::clone(&cx.rt),
                 snap: Arc::clone(&cx.snap),
+                account: Some(cx.account.clone()),
+                line_seq: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 request_id: cx.request_id.clone(),
             },
             request_schema,

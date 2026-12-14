@@ -13,7 +13,7 @@ use antirion_runtime::{Runtime, Snapshot};
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::internal::{Answer, Question, ask_for_guardrail};
 use crate::outcome::{Unread, collect};
@@ -119,6 +119,23 @@ pub(crate) struct GuardNet {
     pub(crate) rt: Arc<Runtime>,
     pub(crate) snap: Arc<Snapshot>,
     pub(crate) request_id: RequestId,
+    /// The accounting slot of the request: guardrail Model calls settle against it, off the
+    /// request path. `None` for paths without one (tests).
+    pub(crate) account: Option<crate::account::Slot>,
+    /// Ledger line numbers of the guardrail Model calls of the request.
+    pub(crate) line_seq: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl GuardNet {
+    fn settle_facts(&self) -> Option<(crate::account::ShadowFacts, u32)> {
+        self.account.as_ref().and_then(|a| a.shadow_facts()).map(|f| {
+            (
+                f,
+                crate::internal::FIRST_GUARD_LINE
+                    + self.line_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            )
+        })
+    }
 }
 
 impl antirion_guardrails::Net for GuardNet {
@@ -201,7 +218,22 @@ impl antirion_guardrails::Net for GuardNet {
                 Ok(up) => {
                     let status = up.status.as_u16();
                     return match collect(up.body, MAX_ANSWER).await {
-                        Ok(b) => Ok((status, b.to_vec())),
+                        Ok(b) => {
+                            let v: Option<Value> = serde_json::from_slice(&b).ok();
+                            if let Some((facts, line)) = self.settle_facts() {
+                                crate::internal::charge_aux(
+                                    &self.rt,
+                                    &self.snap,
+                                    &facts,
+                                    d,
+                                    status,
+                                    v.as_ref(),
+                                    antirion_limits::ledger::Purpose::Guardrail,
+                                    line,
+                                );
+                            }
+                            Ok((status, b.to_vec()))
+                        }
                         Err(_) => Err("the moderation answer could not be read".to_owned()),
                     };
                 }
@@ -217,7 +249,17 @@ impl antirion_guardrails::Net for GuardNet {
         message: String,
         timeout: Duration,
     ) -> Result<String, String> {
-        crate::guardsvc::judge(&self.rt, &self.snap, &self.request_id, judge, &message, timeout).await
+        let settle = self.settle_facts();
+        crate::guardsvc::judge(
+            &self.rt,
+            &self.snap,
+            &self.request_id,
+            judge,
+            &message,
+            timeout,
+            settle,
+        )
+        .await
     }
 
     async fn post(
@@ -241,7 +283,8 @@ impl antirion_guardrails::Net for GuardNet {
             user,
             max_tokens,
         };
-        match ask_for_guardrail(&self.rt, &self.snap, &self.request_id, model, q, timeout).await? {
+        let settle = self.settle_facts();
+        match ask_for_guardrail(&self.rt, &self.snap, &self.request_id, model, q, timeout, settle).await? {
             Answer::Text(t) => Ok(t),
             Answer::Vectors(_) => Err("the answer is malformed".to_owned()),
         }
@@ -254,7 +297,8 @@ impl antirion_guardrails::Net for GuardNet {
         timeout: Duration,
     ) -> Result<Vec<Vec<f32>>, String> {
         let q = Question::Embed(&inputs);
-        match ask_for_guardrail(&self.rt, &self.snap, &self.request_id, model, q, timeout).await? {
+        let settle = self.settle_facts();
+        match ask_for_guardrail(&self.rt, &self.snap, &self.request_id, model, q, timeout, settle).await? {
             Answer::Vectors(v) => Ok(v),
             Answer::Text(_) => Err("the answer is malformed".to_owned()),
         }

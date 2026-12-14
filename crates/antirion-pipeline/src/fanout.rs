@@ -200,21 +200,22 @@ pub(crate) async fn exchange(
         let headers = up.headers.clone();
         let raw = match att.read(up.body, att.body_cap()).await {
             Ok(Ok(b)) => b,
-            Ok(Err(why)) => return failed(&att, att.unread(why, status)),
-            Err(f) => return failed(&att, f),
+            Ok(Err(why)) => return failed_partial(&att, att.unread(why, status), &chats),
+            Err(f) => return failed_partial(&att, f, &chats),
         };
         let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
-            return failed(
+            return failed_partial(
                 &att,
                 att.bad(
                     hygiene::INVALID_BODY,
                     status,
                     "upstream response is not valid json".to_owned(),
                 ),
+                &chats,
             );
         };
         if let Some(err) = v.get("error").filter(|e| e.is_object()) {
-            return failed(&att, att.error_object(err));
+            return failed_partial(&att, att.error_object(err), &chats);
         }
         let upstream_model = v
             .get("model")
@@ -231,16 +232,17 @@ pub(crate) async fn exchange(
             }
             Ok((Ok(None), _)) => v,
             Ok((Err(()), _)) => {
-                return failed(
+                return failed_partial(
                     &att,
                     att.bad(
                         hygiene::INVALID_BODY,
                         status,
                         "upstream response missing 'choices'".to_owned(),
                     ),
+                    &chats,
                 );
             }
-            Err(f) => return failed(&att, f),
+            Err(f) => return failed_partial(&att, f, &chats),
         };
         head.get_or_insert((headers, status));
         chats.push(client);
@@ -269,6 +271,12 @@ pub(crate) async fn exchange(
 fn failed(att: &Attempt<'_>, f: antirion_resilience::Failure) -> Sent<Done> {
     att.record_failure(f.status, &f);
     Sent::Failed(f)
+}
+
+/// The sibling successes contribute their usage on the failing attempt too.
+fn failed_partial(att: &Attempt<'_>, f: antirion_resilience::Failure, chats: &[Value]) -> Sent<Done> {
+    charge_finished(att, chats);
+    failed(att, f)
 }
 
 fn finish(att: &Attempt<'_>, r: Result<(Done, Class), antirion_resilience::Failure>) -> Sent<Done> {

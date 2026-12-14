@@ -41,12 +41,13 @@ fn answer_text(v: &Value, anthropic: bool) -> Option<String> {
 
 /// Asks the judge's Model `message`; the text of the first answer.
 pub(crate) async fn judge(
-    rt: &Runtime,
-    snap: &Snapshot,
+    rt: &std::sync::Arc<Runtime>,
+    snap: &std::sync::Arc<Snapshot>,
     request_id: &RequestId,
     judge: &Judge,
     message: &str,
     timeout: Duration,
+    mut settle: Option<(crate::account::ShadowFacts, u32)>,
 ) -> Result<String, String> {
     let resolved = snap
         .routing
@@ -115,6 +116,20 @@ pub(crate) async fn judge(
         let raw = collect(up.body, MAX_ANSWER)
             .await
             .map_err(|_| "the judge's answer could not be read".to_owned())?;
+        let v: Option<Value> = serde_json::from_slice(&raw).ok();
+        if let Some((facts, line)) = settle.as_mut() {
+            crate::internal::charge_aux(
+                rt,
+                snap,
+                facts,
+                d,
+                status,
+                v.as_ref(),
+                antirion_limits::ledger::Purpose::Guardrail,
+                *line,
+            );
+            *line = line.saturating_add(1);
+        }
         if !(200..300).contains(&status) {
             return Err(format!("the judge model answered with status {status}"));
         }

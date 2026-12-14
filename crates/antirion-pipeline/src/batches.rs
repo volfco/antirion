@@ -581,17 +581,6 @@ async fn settle_if_done(
     else {
         return;
     };
-    let mut done = kept.clone();
-    if let Some(o) = done.as_object_mut() {
-        o.insert("settled".into(), Value::Bool(true));
-    }
-    let done = done.to_string();
-    if !matches!(
-        cx.rt.store.swap_object("batch", &obj.id, &obj.body, &done).await,
-        Ok(true)
-    ) {
-        return;
-    }
     let Some(output) = kept.pointer("/object/output_file_id").and_then(Value::as_str) else {
         return;
     };
@@ -621,6 +610,19 @@ async fn settle_if_done(
         })
         .unwrap_or_default();
     let sums = usage_by_deployment(body, &deployments).await;
+    // Usage is extracted; only now is the batch settled. A failed fetch leaves `settled` false, so
+    // a later poll retries rather than losing the usage forever.
+    let mut done = kept.clone();
+    if let Some(o) = done.as_object_mut() {
+        o.insert("settled".into(), Value::Bool(true));
+    }
+    let done = done.to_string();
+    if !matches!(
+        cx.rt.store.swap_object("batch", &obj.id, &obj.body, &done).await,
+        Ok(true)
+    ) {
+        return;
+    }
     let mut names: Vec<&String> = sums.keys().collect();
     names.sort();
     for (i, name) in names.into_iter().enumerate() {

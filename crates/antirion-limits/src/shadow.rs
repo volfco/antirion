@@ -4,7 +4,7 @@
 use antirion_core::UtcMicros;
 
 use crate::applicable::{MissingAttribute, RequestAttrs, Scope, applicable};
-use crate::counter::{Hold, HoldMode, Rule};
+use crate::counter::{Hold, HoldMode};
 use crate::decl::BudgetUnit;
 use crate::level::Level;
 use crate::money::Nusd;
@@ -60,10 +60,9 @@ pub fn charges_at(
                 hold: Hold {
                     counter: a.counter,
                     group: a.group,
-                    rule: Rule::Budget {
-                        amount: a.quota,
-                        period: b.period.bounds(now),
-                    },
+                    // Charge the counter the reservation path uses: a rolling rule for
+                    // sliding-window budgets, a fixed-period budget otherwise.
+                    rule: b.rule(a.quota, now),
                     amount,
                     mode: HoldMode::Track,
                 },

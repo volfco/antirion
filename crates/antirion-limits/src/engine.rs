@@ -148,6 +148,21 @@ impl<S: CounterStore> LimitsEngine<S> {
     /// An admission call, sent once more when it timed out and the request's deadline leaves time
     /// for another: a short stall then costs one store deadline, not the request. The store may
     /// have applied the first call late; the second then replays it.
+    async fn attempt_call(
+        &self,
+        req: &AttemptRequest<'_>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<AdmitDecision, StoreError> {
+        let first = self.call(self.store.admit_attempt(req)).await;
+        let again = matches!(first, Err(StoreError::TimedOut))
+            && deadline.is_none_or(|d| std::time::Instant::now() + self.cfg.store_timeout <= d);
+        if again {
+            self.call(self.store.admit_attempt(req)).await
+        } else {
+            first
+        }
+    }
+
     async fn admit_call(
         &self,
         req: &AdmitRequest<'_>,
@@ -260,23 +275,26 @@ impl<S: CounterStore> LimitsEngine<S> {
         now: UtcMicros,
     ) -> Result<(), AttemptRefused> {
         let m = self.known_nodes.load(Ordering::Relaxed);
+        // Compute first; the reservation is mutated only when the attempt is admitted. A refusal
+        // must not charge the holds it never applied.
         let mut part = Vec::new();
+        let mut marks: Vec<(bool, DegradedCause)> = Vec::new();
+        let mut offline: Vec<PlannedHold> = Vec::new();
         for ph in holds {
             let budget = ph.info.unit.is_budget();
-            if ph.hold.mode == HoldMode::Track {
-                r.degraded.mark(true, DegradedCause::StoreTimeout);
-                r.offline.push(ph);
-                continue;
-            }
-            match ph.info.on_unavailable {
-                OnUnavailable::FailOpen => r.degraded.mark(budget, DegradedCause::FailOpen),
-                OnUnavailable::FailClosed => {
+            match (&ph.hold.mode, &ph.info.on_unavailable) {
+                (HoldMode::Track, _) => {
+                    marks.push((true, DegradedCause::StoreTimeout));
+                    offline.push(ph);
+                }
+                (_, OnUnavailable::FailOpen) => marks.push((budget, DegradedCause::FailOpen)),
+                (_, OnUnavailable::FailClosed) => {
                     return Err(AttemptRefused {
                         wait: Some(Duration::from_secs(1)),
                         error: Box::new(unavailable_error()),
                     });
                 }
-                OnUnavailable::LocalShare => {
+                (_, OnUnavailable::LocalShare) => {
                     let synced = self.synced.lock().get(&state_key(&ph.hold)).copied();
                     let Some((local, scale)) = local_share(&ph.hold, m, synced) else {
                         return Err(AttemptRefused {
@@ -284,12 +302,16 @@ impl<S: CounterStore> LimitsEngine<S> {
                             error: Box::new(unavailable_error()),
                         });
                     };
-                    r.degraded.mark(budget, DegradedCause::LocalShare);
+                    marks.push((budget, DegradedCause::LocalShare));
                     part.push((ph, local, scale));
                 }
             }
         }
         if part.is_empty() {
+            for (b, c) in marks {
+                r.degraded.mark(b, c);
+            }
+            r.offline.extend(offline);
             return Ok(());
         }
         let local: Vec<Hold> = part.iter().map(|(_, l, _)| l.clone()).collect();
@@ -328,6 +350,10 @@ impl<S: CounterStore> LimitsEngine<S> {
                 })
             }
             _ => {
+                for (b, c) in marks {
+                    r.degraded.mark(b, c);
+                }
+                r.offline.extend(offline);
                 r.local.push(LocalPart { uid, holds: part });
                 Ok(())
             }
@@ -357,7 +383,7 @@ impl<S: CounterStore> LimitsEngine<S> {
                 attempt,
                 holds: &store_holds,
             };
-            match self.call(self.store.admit_attempt(&req)).await {
+            match self.attempt_call(&req, r.deadline).await {
                 Ok(AdmitDecision::Admitted { views }) => {
                     r.holds.extend(holds);
                     r.views.extend(views);
