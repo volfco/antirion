@@ -69,7 +69,10 @@ impl JsonSchemaCheck {
     }
 
     /// The finding for a response: its category and detail, or `None` when every choice's content
-    /// is valid. `Err` when the request's schema was to be used and cannot be.
+    /// is valid. `Err` when the request's schema was to be used and cannot be: a guardrail that
+    /// asked for the request's schema fails closed when there is none (or it does not compile),
+    /// never falling back to a configured schema or to an unchecked pass. With neither asked
+    /// for nor configured, there is nothing to check and the verdict is a pass.
     pub fn verdict(
         &self,
         body: &Value,
@@ -79,7 +82,10 @@ impl JsonSchemaCheck {
         let schema = match (self.use_request_schema, request) {
             (true, Some(Ok(s))) => Some(Arc::clone(s)),
             (true, Some(Err(e))) => return Err(e.clone()),
-            _ => self.schema.clone(),
+            (true, None) => {
+                return Err("the request carries no schema to validate against".to_owned());
+            }
+            (false, _) => self.schema.clone(),
         };
         let Some(schema) = schema else {
             return Ok(None);
@@ -223,13 +229,25 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(
-            c.verdict(&chat("anything"), Dialect::Chat, None),
-            Ok(None),
-            "nothing to check against"
+        // Asked for the request's schema but the request has none: fail closed, not a pass.
+        assert!(
+            c.verdict(&chat("anything"), Dialect::Chat, None).is_err(),
+            "a missing request schema must not pass"
         );
         let bad = Some(Err("unsupported".to_owned()));
         assert!(c.verdict(&chat("{}"), Dialect::Chat, bad.as_ref()).is_err());
+        // A configured schema with no request-schema request still passes unchecked only when
+        // no schema is configured at all; with one, it validates as before.
+        let configured = check(json!({"schema": {"type": "object", "required": ["a"]}}));
+        assert_eq!(
+            configured.verdict(&chat(r#"{"a":1}"#), Dialect::Chat, None),
+            Ok(None)
+        );
+        let both = check(json!({"use_request_schema": true, "schema": {"type": "object"}}));
+        assert!(
+            both.verdict(&chat("anything"), Dialect::Chat, None).is_err(),
+            "use_request_schema does not fall back to the configured schema"
+        );
         let mut errors = Vec::new();
         JsonSchemaCheck::compile(Some(&json!({})), &DocPath::root(), &mut errors);
         assert_eq!(errors.len(), 1);

@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 antirion-core = { workspace = true }
+base64 = { workspace = true }
 antirion-config = { workspace = true }
 antirion-identity = { workspace = true }
 futures-util = { workspace = true }
@@ -19,6 +20,7 @@ regex-syntax = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+unicode-normalization = { workspace = true }
 unicode-segmentation = { workspace = true }
 
 [dev-dependencies]

@@ -872,6 +872,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_request_schema_fails_the_stage_closed() {
+        // `use_request_schema: true` with no schema on the request: the verdict error is a stage
+        // failure (Error), not a pass.
+        let doc = json!({"guardrails": {"definitions": {
+            "j": {"type": "json_schema", "action": "block", "json_schema": {"use_request_schema": true}}
+        }}});
+        let list = defs(&doc, &["j"]);
+        let facts = CallFacts::default();
+        let cx = cx_of(&list, GuardStage::Output, &facts);
+        let mut body = json!({"choices": [{"message": {"role": "assistant", "content": "{}"}}]});
+        let out = run_stage(&cx, &mut body, Dialect::Chat).await;
+        assert_eq!(out.evals.len(), 1);
+        assert_eq!(out.evals[0].verdict, Verdict::Error);
+        assert_eq!(out.evals[0].category, Some(Category::Error));
+        assert_eq!(out.failed, Some(0));
+    }
+
+    #[tokio::test]
     async fn output_repairs_json_and_leaves_tokens_to_the_caller() {
         let doc = json!({"guardrails": {"definitions": {
             "fix": {"type": "json_repair"},

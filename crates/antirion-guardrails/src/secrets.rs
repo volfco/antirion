@@ -3,6 +3,8 @@
 
 use std::sync::LazyLock;
 
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use regex::Regex;
 
 use crate::pattern::Span;
@@ -160,6 +162,35 @@ pub const GATEWAY_KEY: &str = "ANTIRION_KEY";
 /// The label of a high-entropy token.
 pub const HIGH_ENTROPY: &str = "HIGH_ENTROPY";
 
+/// Decode-then-scan bounds: the shortest encoded token considered, how many candidates one text
+/// may present, and the largest decoded text examined.
+const ENCODED_MIN_B64: usize = 20;
+const ENCODED_MIN_HEX: usize = 32;
+const ENCODED_MAX_CANDIDATES: usize = 64;
+const ENCODED_MAX_DECODED: usize = 4096;
+
+fn b64_body(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_')
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Relabels spans whose matched text is a gateway virtual key.
+fn relabel_gateway(text: &str, spans: &mut [Span]) {
+    for s in spans.iter_mut() {
+        if text.get(s.start..s.end).is_some_and(|m| gateway_kid(m).is_some()) {
+            GATEWAY_KEY.clone_into(&mut s.label);
+        }
+    }
+}
+
 fn base64url(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
@@ -221,30 +252,133 @@ pub fn gateway_kid(matched: &str) -> Option<String> {
 
 impl SecretRules {
     /// Every credential in `text`; a match that is a gateway virtual key is labelled as one.
+    /// Bounded encoded candidates are decoded and scanned with the same detectors (see
+    /// `encoded_spans`): this decode-then-scan lives in the secrets path only, not in PII.
     #[must_use]
     pub fn spans(&self, text: &str) -> Vec<Span> {
-        let mut out: Vec<Span> = self.detectors.iter().flat_map(|d| d.spans(text)).collect();
+        let mut out = self.detector_spans(text);
         if let Some(min) = self.min_entropy {
-            out.extend(entropic(text, min));
+            let mut found = entropic(text, min);
+            relabel_gateway(text, &mut found);
+            out.extend(found);
         }
-        for s in &mut out {
-            if text.get(s.start..s.end).is_some_and(|m| gateway_kid(m).is_some()) {
-                GATEWAY_KEY.clone_into(&mut s.label);
+        out.extend(self.encoded_spans(text));
+        out
+    }
+
+    /// The configured detectors over one text (no entropy rule, no decoding).
+    fn detector_spans(&self, text: &str) -> Vec<Span> {
+        let mut out: Vec<Span> = self.detectors.iter().flat_map(|d| d.spans(text)).collect();
+        relabel_gateway(text, &mut out);
+        out
+    }
+
+    /// Decode-then-scan: base64-looking tokens (standard and URL alphabets) and hex tokens are
+    /// decoded and the detector patterns run over the decoded text. A hit reports the whole
+    /// encoded token in `text`, labelled with the inner detector plus `_B64` or `_HEX`, so the
+    /// finding detail notes the encoded form while its category stays the inner match's.
+    /// Bounded to [`ENCODED_MAX_CANDIDATES`] candidates and [`ENCODED_MAX_DECODED`] decoded bytes
+    /// per candidate; one level of decoding only.
+    fn encoded_spans(&self, text: &str) -> Vec<Span> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut candidates = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if !bytes.get(i).copied().is_some_and(b64_body) {
+                i += 1;
+                continue;
             }
+            let start = i;
+            while bytes.get(i).copied().is_some_and(b64_body) {
+                i += 1;
+            }
+            let body_end = i;
+            while bytes.get(i).copied() == Some(b'=') {
+                i += 1;
+            }
+            let body = bytes.get(start..body_end).unwrap_or_default();
+            let whole = i - start;
+            let hex = body_end == i && body.iter().all(|b| hex_value(*b).is_some());
+            let candidate = (hex && body.len() >= ENCODED_MIN_HEX) || (!hex && whole >= ENCODED_MIN_B64);
+            if !candidate {
+                continue;
+            }
+            if candidates >= ENCODED_MAX_CANDIDATES {
+                break;
+            }
+            candidates += 1;
+            let decoded = if hex { decode_hex(body) } else { decode_b64(body) };
+            let Some(decoded) = decoded.filter(|d| d.len() <= ENCODED_MAX_DECODED) else {
+                continue;
+            };
+            let decoded_text = String::from_utf8_lossy(&decoded);
+            let Some(inner) = self
+                .detector_spans(&decoded_text)
+                .into_iter()
+                .min_by_key(|s| (s.start, s.end))
+            else {
+                continue;
+            };
+            let suffix = if hex { "_HEX" } else { "_B64" };
+            let mut label = inner.label;
+            label.push_str(suffix);
+            out.push(Span { start, end: i, label });
         }
         out
     }
 
-    /// The longest match in code points; `None` when unbounded.
+    /// The longest match in code points; `None` when unbounded. An encoded match spans its whole
+    /// token in the original text, and a token may carry up to [`ENCODED_MAX_DECODED`] decoded
+    /// bytes before the secret inside it, so the bound is the longest token the scan considers
+    /// (hex: two characters per decoded byte). Streaming selection relies on this: a holdback
+    /// shorter than it cannot keep an encoded token's prefix unreleased.
     #[must_use]
     pub fn max_len(&self) -> Option<usize> {
         if self.min_entropy.is_some() {
             return None;
         }
-        self.detectors
+        let base = self
+            .detectors
             .iter()
             .map(|d| d.max_len())
-            .try_fold(0, |m, l| l.map(|l| m.max(l)))
+            .try_fold(0, |m, l| l.map(|l| m.max(l)))?;
+        if self.detectors.is_empty() {
+            Some(0)
+        } else {
+            Some(base.max(ENCODED_MAX_DECODED * 2))
+        }
+    }
+}
+
+/// Hex pairs to bytes; `None` for an odd length or a token whose decoded size exceeds the cap.
+fn decode_hex(body: &[u8]) -> Option<Vec<u8>> {
+    if !body.len().is_multiple_of(2) || body.len() > ENCODED_MAX_DECODED * 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() / 2);
+    let (pairs, _) = body.as_chunks::<2>();
+    for [hi_b, lo_b] in pairs {
+        out.push((hex_value(*hi_b)? << 4) | hex_value(*lo_b)?);
+    }
+    Some(out)
+}
+
+/// Base64 (standard or URL alphabet, padding already excluded) to bytes; `None` when the token
+/// mixes alphabets, will not decode, or decodes past the cap.
+fn decode_b64(body: &[u8]) -> Option<Vec<u8>> {
+    if body.len() > (ENCODED_MAX_DECODED + 2) * 4 / 3 {
+        return None;
+    }
+    let standard = body.iter().any(|b| matches!(b, b'+' | b'/'));
+    let url = body.iter().any(|b| matches!(b, b'-' | b'_'));
+    if standard && url {
+        return None;
+    }
+    if url {
+        URL_SAFE_NO_PAD.decode(body).ok()
+    } else {
+        STANDARD_NO_PAD.decode(body).ok()
     }
 }
 
@@ -354,6 +488,80 @@ mod tests {
         let last = broken.pop().unwrap();
         broken.push(if last == 'x' { 'y' } else { 'x' });
         assert!(gateway_kid(&broken).is_none(), "a wrong checksum is not a key");
+    }
+
+    #[test]
+    fn encoded_secrets_are_found_by_decoding_bounded_candidates() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let openai = SecretRules {
+            detectors: vec![Detector::OpenaiKey],
+            min_entropy: None,
+        };
+        let secret = "sk-proj-Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3";
+        // Standard and URL-safe base64 of a secret-bearing text; the URL token carries `-`/`_`.
+        let payload = format!("?>>{secret}");
+        let standard = STANDARD.encode(&payload);
+        let url_token = standard.replace('+', "-").replace('/', "_");
+        assert!(url_token.contains('-') || url_token.contains('_'), "{url_token}");
+        for token in [&standard, &url_token] {
+            let text = format!("config: {token} done");
+            let spans = openai.spans(&text);
+            assert_eq!(spans.len(), 1, "{token}");
+            assert_eq!(&text[spans[0].start..spans[0].end], token.as_str());
+            assert_eq!(spans[0].label, "OPENAI_KEY_B64");
+        }
+        // A hex token decodes the same way, with its own suffix.
+        let aws = SecretRules {
+            detectors: vec![Detector::AwsAccessKey],
+            min_entropy: None,
+        };
+        let hex_token: String = "AKIAIOSFODNN7EXAMPLE"
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let text = format!("k {hex_token} k");
+        let spans = aws.spans(&text);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].label, "AWS_ACCESS_KEY_HEX");
+        assert_eq!(&text[spans[0].start..spans[0].end], hex_token.as_str());
+        // Harmless encoded text and an over-cap decoded text stay unreported.
+        let harmless = STANDARD.encode("hello world, this text carries no credential at all");
+        assert!(openai.spans(&format!("x {harmless} y")).is_empty());
+        let oversized = STANDARD.encode(format!("{}{secret}", "a".repeat(5000)));
+        assert!(openai.spans(&format!("x {oversized} y")).is_empty());
+    }
+
+    #[test]
+    fn encoded_candidates_are_capped_per_text() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let rules = SecretRules {
+            detectors: vec![Detector::OpenaiKey],
+            min_entropy: None,
+        };
+        let token = STANDARD.encode("sk-proj-Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3");
+        let text = vec![token.as_str(); 70].join(" ");
+        assert_eq!(rules.spans(&text).len(), ENCODED_MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn encoded_matches_count_toward_the_window_bound() {
+        let bounded = SecretRules {
+            detectors: vec![Detector::OpenaiKey],
+            min_entropy: None,
+        };
+        assert_eq!(bounded.max_len(), Some(ENCODED_MAX_DECODED * 2));
+        let jwt = SecretRules {
+            detectors: vec![Detector::Jwt],
+            min_entropy: None,
+        };
+        assert_eq!(jwt.max_len(), None);
+        let none = SecretRules {
+            detectors: vec![],
+            min_entropy: None,
+        };
+        assert_eq!(none.max_len(), Some(0));
     }
 
     #[test]

@@ -28,9 +28,25 @@ pub struct Found {
     pub detail: String,
 }
 
-/// The spans an in-process check finds in one text.
+/// The spans an in-process check finds in one text. Matching runs on the normalized copy (format
+/// characters stripped, NFKC applied); the spans map back to ranges of the original text, so
+/// evidence and redaction never see the copy's offsets.
 #[must_use]
 pub fn spans_in(def: &Def, text: &str) -> Vec<Span> {
+    let norm = crate::normalize::normalize(text);
+    let mut spans = spans_in_normalized(def, norm.text.as_ref());
+    if !norm.is_identity() {
+        for s in &mut spans {
+            let (start, end) = norm.map_span(s.start, s.end);
+            s.start = start;
+            s.end = end;
+        }
+    }
+    spans
+}
+
+/// The spans an in-process check finds in already-normalized text.
+fn spans_in_normalized(def: &Def, text: &str) -> Vec<Span> {
     match &def.check {
         Check::Regex(r) => r.deny_spans(text),
         Check::Keywords(k) => k.spans(text),
@@ -84,7 +100,10 @@ pub fn scan(def: &Def, stage: GuardStage, segs: &[(usize, &Segment)]) -> Option<
         } else {
             SegKind::Content
         };
-        if segs.iter().any(|(_, s)| s.kind == target && !r.allows(&s.text)) {
+        if segs
+            .iter()
+            .any(|(_, s)| s.kind == target && !r.allows(crate::normalize::normalize(&s.text).text.as_ref()))
+        {
             return Some(Found {
                 spans: Vec::new(),
                 category: Category::AllowPattern,
@@ -545,4 +564,41 @@ fn in_process<N: Net>(def: &Def, cx: &StageCx<'_, N>, segs: &[(usize, &Segment)]
             .collect();
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::compile::compile;
+
+    fn def(doc: &serde_json::Value) -> Arc<Def> {
+        Arc::clone(&compile(doc).expect("guardrails compile").defs["g"])
+    }
+
+    #[test]
+    fn confusables_do_not_evade_detectors_and_spans_stay_on_the_original() {
+        // A keyword split by a zero-width character, and a keyword written decomposed.
+        let kw = def(&serde_json::json!({"guardrails": {"definitions": {"g":
+            {"type": "keywords", "keywords": {"words": ["forbidden", "\u{00e9}cole"]}}}}}));
+        for (text, matched) in [
+            ("say forb\u{200b}idden now", "forb\u{200b}idden"),
+            ("the e\u{0301}cole splits", "e\u{0301}cole"),
+        ] {
+            let spans = spans_in(&kw, text);
+            assert_eq!(spans.len(), 1, "{text:?}");
+            assert_eq!(&text[spans[0].start..spans[0].end], matched);
+        }
+        // A fullwidth address separator folds for the email detector.
+        let pii = def(&serde_json::json!({"guardrails": {"definitions": {"g":
+            {"type": "pii", "action": "redact"}}}}));
+        let text = "write to ana\u{ff20}acme.example today";
+        let spans = spans_in(&pii, text);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert_eq!(&text[spans[0].start..spans[0].end], "ana\u{ff20}acme.example");
+        // Redaction replaces the original range, hiding the whole confusable spelling.
+        let redacted = redact::apply(text, &spans, pii.style(None));
+        assert_eq!(redacted, "write to [EMAIL] today");
+    }
 }

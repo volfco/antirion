@@ -384,8 +384,47 @@ fn anthropic_blocks(kind: SegKind, blocks: &[Value], base: &str, out: &mut Out<'
                 Some(Value::Array(a)) => out.parts(SegKind::Tool, a, &format!("{at}/content"), op, Some(i)),
                 _ => {}
             },
+            Some("document") => {
+                if let Some(src) = b.get("source")
+                    && let Some(s) = document_text(src)
+                {
+                    out.push(kind, format!("{at}/source/data"), &s, op, Some(i));
+                }
+            }
+            Some("thinking") => {
+                if let Some(s) = str_of(b, "thinking") {
+                    out.push(SegKind::Reasoning, format!("{at}/thinking"), s, op, Some(i));
+                }
+            }
+            Some("redacted_thinking") => {
+                // The `data` member is an encrypted payload, not readable text; only a `thinking`
+                // string, when present, is inspected.
+                if let Some(s) = str_of(b, "thinking") {
+                    out.push(SegKind::Reasoning, format!("{at}/thinking"), s, op, Some(i));
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// The text of an Anthropic document `source`: plain text, or base64 of a `text/plain` document
+/// decoded as UTF-8. Binary documents (PDF, images) are not text and yield nothing. A decoded
+/// document's segment text differs from the stored base64, so a redaction of it writes the
+/// redacted text back in place of the encoding; block and flag findings do not write back.
+fn document_text(src: &Value) -> Option<String> {
+    let media = str_of(src, "media_type");
+    match str_of(src, "type") {
+        Some("text") if media.is_none_or(|m| m == "text/plain") => str_of(src, "data").map(ToOwned::to_owned),
+        Some("base64") if media == Some("text/plain") => {
+            use base64::Engine;
+            let data = str_of(src, "data")?.trim_end_matches('=');
+            let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(data)
+                .ok()?;
+            String::from_utf8(bytes).ok()
+        }
+        _ => None,
     }
 }
 
@@ -463,6 +502,18 @@ fn gemini_input(body: &Value, out: &mut Out<'_>, last_user: &mut Option<usize>) 
                     Some(i),
                 );
             }
+            if let Some(code) = p.get("executableCode").and_then(|e| str_of(e, "code")) {
+                out.push(kind, format!("{at}/executableCode/code"), code, false, Some(i));
+            }
+            if let Some(output) = p.get("codeExecutionResult").and_then(|r| str_of(r, "output")) {
+                out.push(
+                    SegKind::Tool,
+                    format!("{at}/codeExecutionResult/output"),
+                    output,
+                    false,
+                    Some(i),
+                );
+            }
         }
     }
     for (t, tool) in arr(body, "tools").iter().enumerate() {
@@ -498,6 +549,18 @@ fn converse_input(body: &Value, out: &mut Out<'_>, last_user: &mut Option<usize>
             let at = format!("/messages/{i}/content/{j}");
             if let Some(s) = str_of(b, "text") {
                 out.push(kind, format!("{at}/text"), s, false, Some(i));
+            }
+            if let Some(s) = b
+                .pointer("/reasoningContent/reasoningText/text")
+                .and_then(Value::as_str)
+            {
+                out.push(
+                    SegKind::Reasoning,
+                    format!("{at}/reasoningContent/reasoningText/text"),
+                    s,
+                    false,
+                    Some(i),
+                );
             }
             if let Some(input) = b.get("toolUse").and_then(|t| t.get("input")) {
                 out.leaves(
@@ -703,6 +766,22 @@ pub fn output_segments(body: &Value, d: Dialect) -> Vec<Segment> {
                             None,
                         );
                     }
+                    if let Some(code) = p.get("executableCode").and_then(|e| str_of(e, "code")) {
+                        model(
+                            &mut out,
+                            SegKind::Content,
+                            format!("{at}/executableCode/code"),
+                            code,
+                        );
+                    }
+                    if let Some(output) = p.get("codeExecutionResult").and_then(|r| str_of(r, "output")) {
+                        model(
+                            &mut out,
+                            SegKind::Tool,
+                            format!("{at}/codeExecutionResult/output"),
+                            output,
+                        );
+                    }
                 }
             }
         }
@@ -892,6 +971,122 @@ mod tests {
                 "/system",
                 "/messages/0/content/0/text",
                 "/messages/0/content/1/text"
+            ]
+        );
+    }
+
+    #[test]
+    fn anthropic_documents_and_thinking_blocks_are_inspected() {
+        let body = json!({"messages": [
+            {"role": "user", "content": [
+                {"type": "document", "source": {"type": "text", "data": "plain doc"}},
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "cGRmLWJ5dGVz"}},
+                {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "cGxhaW4gZG9j"}},
+                {"type": "document", "source": {"type": "url", "url": "https://x/doc"}}]},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "let me think", "signature": "sig"},
+                {"type": "redacted_thinking", "data": "ciphertext blob"}]}
+        ]});
+        let (segs, _) = input_segments(&body, Dialect::Anthropic, &[]);
+        assert_eq!(
+            kinds(&segs),
+            vec![
+                (
+                    SegKind::User,
+                    "/messages/0/content/0/source/data".into(),
+                    "plain doc".into()
+                ),
+                (
+                    SegKind::User,
+                    "/messages/0/content/2/source/data".into(),
+                    "plain doc".into()
+                ),
+                (
+                    SegKind::Reasoning,
+                    "/messages/1/content/0/thinking".into(),
+                    "let me think".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn gemini_code_parts_are_inspected_in_input_and_output() {
+        let body = json!({"contents": [
+            {"role": "model", "parts": [
+                {"executableCode": {"language": "python", "code": "print(1)"}},
+                {"codeExecutionResult": {"outcome": "OK", "output": "1\n"}},
+                {"functionResponse": {"name": "f", "response": {"result": "done"}}}]}
+        ]});
+        let (segs, _) = input_segments(&body, Dialect::Gemini, &[]);
+        assert_eq!(
+            kinds(&segs),
+            vec![
+                (
+                    SegKind::Assistant,
+                    "/contents/0/parts/0/executableCode/code".into(),
+                    "print(1)".into()
+                ),
+                (
+                    SegKind::Tool,
+                    "/contents/0/parts/1/codeExecutionResult/output".into(),
+                    "1\n".into()
+                ),
+                (
+                    SegKind::Content,
+                    "/contents/0/parts/2/functionResponse/response".into(),
+                    "result".into()
+                ),
+                (
+                    SegKind::Tool,
+                    "/contents/0/parts/2/functionResponse/response/result".into(),
+                    "done".into()
+                ),
+            ]
+        );
+        let out = json!({"candidates": [{"content": {"role": "model", "parts": [
+            {"executableCode": {"language": "python", "code": "print(2)"}},
+            {"codeExecutionResult": {"outcome": "OK", "output": "2\n"}}]}}]});
+        let segs = output_segments(&out, Dialect::Gemini);
+        assert_eq!(
+            kinds(&segs),
+            vec![
+                (
+                    SegKind::Content,
+                    "/candidates/0/content/parts/0/executableCode/code".into(),
+                    "print(2)".into()
+                ),
+                (
+                    SegKind::Tool,
+                    "/candidates/0/content/parts/1/codeExecutionResult/output".into(),
+                    "2\n".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn converse_input_reasoning_content_is_inspected() {
+        let body = json!({"messages": [
+            {"role": "assistant", "content": [
+                {"reasoningContent": {"reasoningText": {"text": "earlier reasoning", "signature": "s"}}},
+                {"reasoningContent": {"redactedContent": {"ciphertext": "blob"}}},
+                {"text": "answer"}]}
+        ]});
+        let (segs, _) = input_segments(&body, Dialect::Converse, &[]);
+        assert_eq!(
+            kinds(&segs),
+            vec![
+                (
+                    SegKind::Reasoning,
+                    "/messages/0/content/0/reasoningContent/reasoningText/text".into(),
+                    "earlier reasoning".into()
+                ),
+                (
+                    SegKind::Assistant,
+                    "/messages/0/content/2/text".into(),
+                    "answer".into()
+                ),
             ]
         );
     }

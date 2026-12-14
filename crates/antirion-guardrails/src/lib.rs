@@ -16,6 +16,7 @@ pub mod endpoints;
 pub mod length;
 pub mod limiter;
 pub mod moderation;
+pub(crate) mod normalize;
 pub mod partners;
 mod pattern;
 pub mod pii;

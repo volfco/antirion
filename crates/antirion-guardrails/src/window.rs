@@ -1,6 +1,9 @@
 //! Window mode for one segment stream: after each delta the window-capable checks scan the text so
 //! far; a confirmed match of a blocking guardrail blocks, redactions are kept, and the release point
-//! `|T| - holdback` is lowered so no span (nor a match that may still grow) is cut.
+//! `|T| - holdback` is lowered so no span (nor a match that may still grow) is cut. The holdback is
+//! measured in normalized code points (what matching sees, see `normalize`): stripped format
+//! characters inside a partial match must not count toward it, or padding could push a partial
+//! match past the release point before it completes.
 
 use std::sync::Arc;
 
@@ -121,10 +124,12 @@ impl Window {
             }
         }
         redactions.sort_by_key(|r| r.start);
+        // The holdback counts normalized code points; map that boundary back to the raw text.
         let mut p = if ended {
             text.len()
         } else {
-            back(text, self.holdback)
+            let norm = crate::normalize::normalize(text);
+            norm.to_original(back(norm.text.as_ref(), self.holdback))
         };
         loop {
             let straddling = redactions
@@ -214,6 +219,79 @@ mod tests {
         let out = stream(&w, "write to [EMAIL_1] today, [EMAIL_2] stays").unwrap();
         assert_eq!(out.concat(), "write to ana@acme.example today, [EMAIL_2] stays");
         assert!(out.iter().all(|p| !p.contains("[EMAIL_1")));
+    }
+
+    /// Feeds `text` one character at a time; returns everything released before a block (or the
+    /// whole text) and whether a block fired.
+    fn feed(w: &Window, text: &str) -> (String, bool) {
+        let mut t = String::new();
+        let mut released = 0usize;
+        let mut out = String::new();
+        let chars: Vec<char> = text.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            t.push(*c);
+            let ended = i + 1 == chars.len();
+            match w.step(&t, ended) {
+                Step::Block { .. } => return (out, true),
+                Step::Release(p, r) => {
+                    if p > released {
+                        out.push_str(&render(&t, &r, released, p));
+                        released = p;
+                    }
+                }
+            }
+        }
+        (out, false)
+    }
+
+    #[test]
+    fn a_blocked_pattern_split_across_deltas_is_never_released() {
+        // Default holdback 256, the pattern arriving one character per delta far into the
+        // stream: release advances over the clean prefix only and stops before the pattern.
+        let w = window(
+            json!({"type": "keywords", "keywords": {"words": ["forbiddenword"]}}),
+            256,
+        );
+        let text = format!("{} forbiddenword and more", "a".repeat(300));
+        let (released, blocked) = feed(&w, &text);
+        assert!(blocked);
+        assert!(released.bytes().all(|b| b == b'a' || b == b' '), "{released:?}");
+        assert!(!released.contains("forbiddenword"));
+    }
+
+    #[test]
+    fn zero_width_padding_cannot_push_a_partial_match_past_the_holdback() {
+        // 300 zero-width characters inside the pattern: in raw code points the partial match is
+        // longer than the holdback, in normalized code points (what matching sees) it is not.
+        let w = window(
+            json!({"type": "keywords", "keywords": {"words": ["forbiddenword"]}}),
+            256,
+        );
+        let padded = format!("forbid{}\u{200b}denword", "\u{200b}".repeat(300));
+        let text = format!("{} {padded} and more", "a".repeat(300));
+        let (released, blocked) = feed(&w, &text);
+        assert!(blocked);
+        assert!(!released.contains("forbid"), "{released:?}");
+        assert!(released.trim_end_matches('a').is_empty(), "{released:?}");
+    }
+
+    #[test]
+    fn a_pattern_longer_than_the_holdback_is_outside_the_window_contract() {
+        // The pipeline sends an enforcing def whose `window_len` exceeds the holdback to Buffer
+        // mode (`guard.rs` out_mode fits check); Window guarantees safe release only when the
+        // holdback covers the longest pattern. With a too-small holdback the release point
+        // passes a partial match's start before the word completes: that is exactly the
+        // selection the Buffer branch exists to prevent.
+        let word = "forbiddenwordforbiddenwordforbiddenword";
+        let w = window(json!({"type": "keywords", "keywords": {"words": [word]}}), 16);
+        assert!(w.defs[0].window_len().is_some_and(|l| l > 16));
+        let text = format!("{} {word} tail", "clean ".repeat(10));
+        let (released, blocked) = feed(&w, &text);
+        assert!(blocked);
+        assert!(
+            released.contains("forbiddenword"),
+            "a prefix is released under a too-small holdback: {released:?}"
+        );
     }
 
     #[test]

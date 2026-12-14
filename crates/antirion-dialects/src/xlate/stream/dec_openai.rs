@@ -86,13 +86,16 @@ impl Chat {
                 .and_then(|i| u32::try_from(i).ok())
                 .unwrap_or(0);
             let d = ch.get("delta").cloned().unwrap_or(Value::Null);
-            for key in ["reasoning_content", "reasoning"] {
-                if let Some(t) = str_of(&d, key).filter(|t| !t.is_empty()) {
-                    out.push(Ev::Think {
-                        text: t.to_owned(),
-                        family: Family::None,
-                    });
-                }
+            // Providers mirror the same reasoning text in `reasoning_content` and `reasoning`;
+            // take one (the non-stream decoder's either-or), never both.
+            let reasoning = str_of(&d, "reasoning_content")
+                .filter(|t| !t.is_empty())
+                .or_else(|| str_of(&d, "reasoning").filter(|t| !t.is_empty()));
+            if let Some(t) = reasoning {
+                out.push(Ev::Think {
+                    text: t.to_owned(),
+                    family: Family::None,
+                });
             }
             if let Some(Value::Array(list)) = d.get("reasoning_details") {
                 reasoning_entries(list, &mut out);
@@ -375,4 +378,62 @@ pub(super) fn merge(into: &mut Option<Usage>, u: Usage) -> Usage {
     };
     *into = Some(merged.clone());
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::xlate::encode::Restore;
+    use crate::xlate::ir::Client;
+    use crate::xlate::target::Upstream;
+
+    fn cx() -> StreamCx {
+        StreamCx {
+            client: Client::Chat,
+            upstream: Upstream::Chat,
+            restore: Restore::default(),
+            provider: "p".into(),
+            model: "m".into(),
+            created: 1,
+            fallback_id: "f".into(),
+            request: json!({}),
+            include_usage: false,
+            response_id: None,
+        }
+    }
+
+    fn thinks(delta: Value) -> Vec<String> {
+        let chunk = json!({"id": "c", "choices": [{"index": 0, "delta": delta}]});
+        Chat::default()
+            .push(&chunk, &cx())
+            .into_iter()
+            .filter_map(|ev| match ev {
+                Ev::Think { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mirrored_reasoning_fields_emit_one_think_event() {
+        // The same text in both fields is one reasoning delta mirrored, not two.
+        assert_eq!(
+            thinks(json!({"reasoning_content": "same thought", "reasoning": "same thought"})),
+            ["same thought"]
+        );
+        // Either-or, matching the non-stream decoder: `reasoning_content` wins when both are
+        // present, and `reasoning` is the fallback when the first is absent or empty.
+        assert_eq!(
+            thinks(json!({"reasoning_content": "first", "reasoning": "second"})),
+            ["first"]
+        );
+        assert_eq!(thinks(json!({"reasoning": "only"})), ["only"]);
+        assert_eq!(
+            thinks(json!({"reasoning_content": "", "reasoning": "only"})),
+            ["only"]
+        );
+        assert!(thinks(json!({"content": "plain"})).is_empty());
+    }
 }
