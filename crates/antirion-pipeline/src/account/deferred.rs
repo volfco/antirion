@@ -136,31 +136,35 @@ pub(crate) async fn settle_deferred(
         let exact = cost::cost(&priced_call, &call.usage, &units, None, d.facts.multiplier);
         // The exact cost overflowed: charge the worst case at the reported usage (every class
         // at its largest rate) rather than nothing. If even that overflows, the usage itself is
-        // beyond representable money; charge the ceiling.
-        let bound = exact.as_ref().err().map(|_| {
-            let all = Incurred::new(true, true, true, true, true, true);
-            cost::worst_case(
-                &priced_call,
-                call.usage.input,
-                call.usage.output,
-                &all,
-                &cost::FixedUnits::default(),
-                d.facts.multiplier,
-            )
-            .map_or(Nusd(i128::MAX), Nusd::from_units)
-        });
+        // beyond representable money; charge the ceiling (`i128::MAX`, the established fallback
+        // for an unrepresentable worst case). The bound is therefore always present on overflow
+        // and `billed` is never `None` for a priced call.
+        let bound = match &exact {
+            Err(_) => {
+                let all = Incurred::new(true, true, true, true, true, true);
+                cost::worst_case(
+                    &priced_call,
+                    call.usage.input,
+                    call.usage.output,
+                    &all,
+                    &cost::FixedUnits::default(),
+                    d.facts.multiplier,
+                )
+                .map_or(Nusd(i128::MAX), Nusd::from_units)
+            }
+            Ok(_) => Nusd::ZERO,
+        };
         (exact, bound, p.version())
     });
     let (cost, billed, cost_status, version) = match priced {
         Some((Ok(c), _, v)) => (Some(c.total), Some(c.billed), c.status, Some(v)),
-        Some((Err(_), Some(charge), v)) => {
+        Some((Err(_), charge, v)) => {
             tracing::warn!(
                 deployment = %dep.name,
                 "cost arithmetic overflowed at deferred settlement; charging the worst-case bound"
             );
             (Some(charge), Some(charge), CostStatus::Estimated, Some(v))
         }
-        Some((Err(_), None, v)) => (None, None, CostStatus::Estimated, Some(v)),
         None => (Some(Nusd::ZERO), Some(Nusd::ZERO), CostStatus::Unpriced, None),
     };
     let f = &d.facts;
@@ -204,7 +208,9 @@ pub(crate) async fn settle_deferred(
         },
         budgets: Vec::new(),
     };
-    let amount = line.billed.unwrap_or(Nusd::ZERO);
+    // `None` billed here would mean `unpriced` (0, explicitly, via `usd_amount`); a priced
+    // call always carries its bound above, so consumed usage is never shadow-charged 0.
+    let amount = Nusd(super::settle::usd_amount(line.billed, line.cost_status, None));
     if let Ok(holds) = antirion_limits::shadow::charges_at(
         &snap.limits,
         &f.attrs(),

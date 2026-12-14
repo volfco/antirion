@@ -287,12 +287,33 @@ fn avoided_cost(snap: &Snapshot, rec: &Record, multiplier: Dec) -> Option<Nusd> 
         .map(|c| c.billed)
 }
 
-fn charges(r: &Reservation, usage: &Usage, billed: Option<Nusd>) -> Vec<BudgetCharge> {
+/// The USD amount a call charges its holds with. `billed` is `None` in exactly two cases: an
+/// unpriced deployment (no price exists; charging 0 is the explicit, correct amount), and a
+/// priced call whose cost arithmetic overflowed past the reserved-USD charge (distinctly
+/// `Estimated`): that call consumed tokens, so it charges the reservation hold, never 0; with
+/// no hold at all (no USD hold exists to charge either) the money ceiling stands, matching the
+/// deferred worst-case fallback.
+pub(super) fn usd_amount(billed: Option<Nusd>, status: CostStatus, hold: Option<Nusd>) -> i128 {
+    match billed {
+        Some(b) => b.0,
+        None if status == CostStatus::Unpriced => 0,
+        None => hold.map_or(i128::MAX, |h| h.0),
+    }
+}
+
+fn charges(r: &Reservation, usage: &Usage, billed: Option<Nusd>, status: CostStatus) -> Vec<BudgetCharge> {
+    if billed.is_none() && status != CostStatus::Unpriced {
+        tracing::warn!(
+            status = %status.as_str(),
+            "billed cost unknown for a priced call; charging the reservation hold to USD budgets"
+        );
+    }
+    let usd = usd_amount(billed, status, r.usd);
     r.holds
         .iter()
         .filter_map(|h| {
             let amount = match &h.info.unit {
-                Unit::Usd => billed.map_or(0, |b| b.0),
+                Unit::Usd => usd,
                 Unit::BudgetTokens(w) => {
                     i128::try_from(w.charge(usage).unwrap_or(u128::MAX)).unwrap_or(i128::MAX)
                 }
@@ -356,7 +377,15 @@ fn lines(p: &Pending, r: &Reservation, rec: &Record, end: &End, now: UtcMicros) 
             &mut overflow_charge,
         );
         total = total.plus(&call.usage);
-        billed_sum = billed_sum.and_then(|s| billed.map(|b| s.saturating_add(b.0)));
+        // A `None` billed total poisons the sum only when it means "unknown" (`unpriced`).
+        // An overflowed call past the first has billed `None` (its reserved-USD charge was
+        // already taken): it contributes the hold, matching `charges`, so consumed tokens
+        // never collapse the request's billed total to unknown/zero.
+        billed_sum = billed_sum.and_then(|s| match billed {
+            Some(b) => Some(s.saturating_add(b.0)),
+            None if status == CostStatus::Unpriced => None,
+            None => r.usd.map(|h| s.saturating_add(h.0)),
+        });
         components = add(components, &comp);
         statuses.push(status);
         let a = call.attempt;
@@ -402,7 +431,7 @@ fn lines(p: &Pending, r: &Reservation, rec: &Record, end: &End, now: UtcMicros) 
                 usd: r.usd,
                 out_source: r.estimate.out_source,
             },
-            budgets: charges(r, &call.usage, billed),
+            budgets: charges(r, &call.usage, billed, status),
         });
     }
     let success = match end {
@@ -516,6 +545,14 @@ mod tests {
         assert!(served(&End::Response(200), false));
         assert!(!served(&End::Response(400), false));
         assert!(!served(&End::Cancelled, false));
+    }
+
+    #[test]
+    fn usd_amount_distinguishes_unpriced_from_unbilled() {
+        assert_eq!(usd_amount(Some(Nusd(5)), CostStatus::Exact, Some(Nusd(9))), 5);
+        assert_eq!(usd_amount(None, CostStatus::Unpriced, Some(Nusd(9))), 0);
+        assert_eq!(usd_amount(None, CostStatus::Estimated, Some(Nusd(9))), 9);
+        assert_eq!(usd_amount(None, CostStatus::Estimated, None), i128::MAX);
     }
 
     #[test]

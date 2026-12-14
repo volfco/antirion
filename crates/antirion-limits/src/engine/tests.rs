@@ -273,7 +273,7 @@ async fn store_down_local_share_fail_closed_and_fail_open() {
     e.set_known_nodes(2);
     e.store().down.store(true, Ordering::SeqCst);
     let p = policies(
-        json!({"keys": {"k": {"policies": {"limits": {"rph": {"unit": "requests", "limit": 10, "per": "1h"}}}}}}),
+        json!({"keys": {"k": {"policies": {"limits": {"rph": {"unit": "requests", "limit": 10, "per": "1h", "on_store_unavailable": "local_share"}}}}}}),
     );
     let mut admitted = 0;
     for _ in 0..20 {
@@ -310,8 +310,10 @@ async fn store_down_local_share_fail_closed_and_fail_open() {
     );
     let r = e.admit(plan(&open, &input("k", 1, &[])).unwrap()).await.unwrap();
     assert_eq!(r.degraded.limits, Some(DegradedCause::FailOpen));
+    // Explicit `local_share`: the unspecified default is now `fail_closed` (a zero-slot share
+    // is what rate-limits this case, and it must be opted into).
     let conc = policies(
-        json!({"keys": {"k": {"policies": {"limits": {"c": {"unit": "concurrency", "limit": 1}}}}}}),
+        json!({"keys": {"k": {"policies": {"limits": {"c": {"unit": "concurrency", "limit": 1, "on_store_unavailable": "local_share"}}}}}}),
     );
     let err = e
         .admit(plan(&conc, &input("k", 1, &[])).unwrap())

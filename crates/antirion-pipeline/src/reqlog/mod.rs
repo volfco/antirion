@@ -515,7 +515,29 @@ fn key_tags(cx: &Ctx, key: &antirion_runtime::identity::KeyRt) -> Vec<String> {
         .collect()
 }
 
+/// The attempt a record-level usage credit belongs to: the serving attempt (the last one not
+/// cancelled as a lost hedge), falling back to the last attempt only when every attempt was so
+/// cancelled. A hedge tail credits by exact span (`hedge_tail::Tail`); at the layers
+/// that credit the record's own usage the attempt span is not carried, and the serving attempt
+/// is the one whose usage the record holds, so span identity is recovered by this exclusion.
+fn usage_credit_index(attempts: &[AttemptFact]) -> Option<usize> {
+    attempts
+        .iter()
+        .rposition(|a| a.class != "hedge_cancelled")
+        .or_else(|| attempts.len().checked_sub(1))
+}
+
 impl Record {
+    /// Credits the record's usage to the serving attempt's own entry (a reask or a tool-loop
+    /// iteration replays the record usage before the next call overwrites it).
+    pub(crate) fn credit_record_usage(&mut self) {
+        let (usage, raw) = (self.usage, self.usage_raw.clone());
+        if let Some(a) = usage_credit_index(&self.attempts).and_then(|i| self.attempts.get_mut(i)) {
+            a.usage = Some(usage);
+            a.usage_raw = raw;
+        }
+    }
+
     /// The index of the attempt whose answer the request had: the last one, a hedge cancelled
     /// because another attempt won excepted.
     pub(crate) fn serving_index(&self) -> Option<usize> {
@@ -1115,6 +1137,19 @@ mod tests {
             timeout: None,
             tail: false,
         }
+    }
+
+    #[test]
+    fn usage_credit_skips_a_lost_hedge_tail() {
+        // Attempts sort by start: a hedge loser that started after the serving attempt is last,
+        // and must not take the serving attempt's usage.
+        let attempts = vec![attempt("success", Some(200)), attempt("hedge_cancelled", None)];
+        assert_eq!(usage_credit_index(&attempts), Some(0));
+        let attempts = vec![attempt("success", Some(200)), attempt("server_error", Some(500))];
+        assert_eq!(usage_credit_index(&attempts), Some(1));
+        let attempts = vec![attempt("hedge_cancelled", None)];
+        assert_eq!(usage_credit_index(&attempts), Some(0));
+        assert_eq!(usage_credit_index(&[]), None);
     }
 
     #[test]

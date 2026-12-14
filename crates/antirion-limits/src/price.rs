@@ -153,7 +153,9 @@ impl Rates {
         self.values.is_empty() && self.per_image.is_empty()
     }
 
-    /// The token rates multiplied by `scale` (rounded up); unit prices are kept.
+    /// The token rates multiplied by `scale` (rounded up); unit prices are kept. The saturating
+    /// fallback is unreachable for a price that passes [`Price::validate_scaling`]: parsing and
+    /// merging reject a rate whose scaled value would overflow instead of pricing at `u128::MAX`.
     fn scaled(&self, scale: Dec) -> Rates {
         let mut out = self.clone();
         for (rate, value) in &mut out.values {
@@ -216,6 +218,8 @@ pub enum PriceError {
     Shape(String),
     #[error("tiers: thresholds must be strictly increasing")]
     TierOrder,
+    #[error("scaled rates overflow u128 money: {0}")]
+    ScaleOverflow(String),
 }
 
 fn parse_rates(obj: &Map<String, Value>, prefix: &str) -> Result<Rates, PriceError> {
@@ -292,12 +296,47 @@ impl Price {
             .get("batch_multiplier")
             .map(|v| dec("batch_multiplier".into(), v))
             .transpose()?;
-        Ok(Price {
+        let price = Price {
             base,
             tiers,
             service_tiers,
             batch_multiplier,
-        })
+        };
+        price.validate_scaling()?;
+        Ok(price)
+    }
+
+    /// Rejects a price whose token rates, scaled by a service-tier or batch multiplier written in
+    /// the same object (or by both together, as [`Price::for_call`] combines them), would overflow
+    /// the `u128` money representation: without this check the saturated fallback in `scaled`
+    /// would price calls at a corrupt maximum rate.
+    pub(crate) fn validate_scaling(&self) -> Result<(), PriceError> {
+        let overflow = |what: String| PriceError::ScaleOverflow(what);
+        let mut scales: Vec<Dec> = self.service_tiers.values().copied().collect();
+        if let Some(batch) = self.batch_multiplier {
+            scales.push(batch);
+            for (name, tier) in &self.service_tiers {
+                let combined = batch
+                    .mul_ceil(tier.0)
+                    .ok_or_else(|| overflow(format!("batch_multiplier x service_tiers.{name}")))?;
+                scales.push(Dec(combined));
+            }
+        }
+        let mut rates = self.base.values.iter().collect::<Vec<_>>();
+        for tier in &self.tiers {
+            rates.extend(tier.rates.values.iter());
+        }
+        for (rate, value) in rates {
+            if !rate.is_token_rate() {
+                continue;
+            }
+            for scale in &scales {
+                if value.mul_ceil(scale.0).is_none() {
+                    return Err(overflow(format!("{} at scale {scale}", rate.field())));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The price as it applies to a call made under `terms`: every token rate (base and tiers)
@@ -313,6 +352,7 @@ impl Price {
             (None, None) => return std::borrow::Cow::Borrowed(self),
             (Some(t), None) => t,
             (None, Some(b)) => b,
+            // Unreachable for a validated price; see `validate_scaling`.
             (Some(t), Some(b)) => Dec(b.mul_ceil(t.0).unwrap_or(u128::MAX)),
         };
         let mut p = self.clone();
@@ -468,6 +508,37 @@ mod tests {
         );
         assert!(
             Price::parse(&json!({"input": "1", "tiers": [{"above_input_tokens": 5, "input": "2"}]})).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_rate_scaled_past_u128_is_rejected_at_parse() {
+        // 10^20 parses as a Dec (10^32 scaled) but 10^20 x 10^20 overflows u128 money scaled.
+        let big = "100000000000000000000";
+        assert!(Price::parse(&json!({"input": big, "service_tiers": {"p": big}})).is_err());
+        assert!(Price::parse(&json!({"input": big, "batch_multiplier": big})).is_err());
+        // The tier x batch product itself overflows, though each multiplier alone fits the rate.
+        assert!(
+            Price::parse(&json!({"input": "1", "batch_multiplier": big, "service_tiers": {"p": big}}))
+                .is_err()
+        );
+        // Neither multiplier alone overflows 10^12, but their product (10^16) does.
+        assert!(
+            Price::parse(&json!({"input": "1000000000000", "batch_multiplier": "100000000",
+                "service_tiers": {"p": "100000000"}}))
+            .is_err()
+        );
+        // Tier rates are scaled too.
+        assert!(
+            Price::parse(
+                &json!({"input": "1", "tiers": [{"above_input_tokens": 1, "input": big}],
+                "service_tiers": {"p": big}})
+            )
+            .is_err()
+        );
+        assert!(
+            Price::parse(&json!({"input": "1", "batch_multiplier": "0.5", "service_tiers": {"p": "2"}}))
+                .is_ok()
         );
     }
 

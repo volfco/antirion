@@ -8756,7 +8756,7 @@
             "fail_closed",
             "fail_open"
           ],
-          "default": "local_share"
+          "default": "fail_closed"
         },
         "headers": {
           "type": "object",

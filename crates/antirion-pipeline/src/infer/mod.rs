@@ -782,13 +782,9 @@ async fn pipeline(
             _ => break,
         }
         cx.guard.forget_output();
-        cx.log.update(|r| {
-            let (usage, raw) = (r.usage, r.usage_raw.clone());
-            if let Some(a) = r.attempts.last_mut() {
-                a.usage = Some(usage);
-                a.usage_raw = raw;
-            }
-        });
+        // The blocked answer's usage belongs to its serving attempt, not whatever attempt is
+        // last in the record (a lost hedge tail may sort after it).
+        cx.log.update(|r| r.credit_record_usage());
         let again = crate::routing::run(
             cx,
             &plan,
@@ -826,13 +822,8 @@ async fn pipeline(
                 return Ok(Done::Response(resp));
             }
         };
-        cx.log.update(|r| {
-            let (usage, raw) = (r.usage, r.usage_raw.clone());
-            if let Some(a) = r.attempts.last_mut() {
-                a.usage = Some(usage);
-                a.usage_raw = raw;
-            }
-        });
+        // As at a reask: credit the serving attempt of this iteration, not the last entry.
+        cx.log.update(|r| r.credit_record_usage());
         let results = tl.execute(&calls).await;
         crate::mcp::report_definition_changes(cx);
         tl.append(&mut body, &answer, &calls, &results);

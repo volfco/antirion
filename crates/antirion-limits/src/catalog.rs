@@ -70,7 +70,10 @@ pub fn effective_price(
             None => p.clone(),
         });
     }
-    out
+    // Merging can combine a rate from one level with a multiplier from another, a scaling no
+    // single level held: an overflowing merge is no price (the call settles `unpriced`), never a
+    // silently saturated maximum rate.
+    out.filter(|p| p.validate_scaling().is_ok())
 }
 
 /// The per-call price of an MCP tool: the exact `"<server>/<tool>"` key wins over `"<server>/*"`.
@@ -143,6 +146,18 @@ mod tests {
         assert!(effective_price(&pricing, Some(cat), "openai", "unknown-model", None).is_none());
         let none = PricingSettings::from_value(Some(&json!({"catalog": "none"}))).unwrap();
         assert!(effective_price(&none, Some(cat), "openai", "gpt-4o", None).is_none());
+    }
+
+    #[test]
+    fn a_merged_scaling_overflow_is_no_price() {
+        // Each level parses alone; merged, the rate and the multiplier overflow together.
+        let big = "100000000000000000000";
+        let own = Price::parse(&json!({"service_tiers": {"priority": big}})).unwrap();
+        let pricing = PricingSettings::from_value(Some(&json!({
+            "models": {"gpt-4o": {"input": big}}
+        })))
+        .unwrap();
+        assert!(effective_price(&pricing, None, "openai", "gpt-4o", Some(&own)).is_none());
     }
 
     #[test]

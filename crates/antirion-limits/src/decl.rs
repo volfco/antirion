@@ -594,7 +594,7 @@ mod tests {
         let l = LimitDecl::parse(&json!({"unit": "requests", "limit": 10, "per": "1m"}), &s).unwrap();
         assert_eq!((l.limit, l.per_us, l.burst), (10, 60_000_000, 10));
         assert_eq!(l.algorithm, Algorithm::Gcra);
-        assert_eq!(l.on_unavailable, OnUnavailable::LocalShare);
+        assert_eq!(l.on_unavailable, OnUnavailable::FailClosed);
         let z = LimitDecl::parse(
             &json!({"unit": "requests", "limit": 0, "per": "1m", "burst": 5}),
             &s,

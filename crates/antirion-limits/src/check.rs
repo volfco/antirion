@@ -22,6 +22,7 @@ fn prices(doc: &Value, out: &mut Vec<ConfigError>) {
         if let Err(e) = Price::parse(v) {
             let path = match &e {
                 PriceError::TierOrder => format!("{path}.tiers"),
+                PriceError::ScaleOverflow(_) => path.clone(),
                 PriceError::Shape(field) if field == "price" => path,
                 PriceError::Decimal { field, .. } | PriceError::Shape(field) => format!("{path}.{field}"),
             };

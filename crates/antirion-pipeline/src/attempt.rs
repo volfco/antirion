@@ -580,6 +580,11 @@ async fn send(
         if let Some(n) = fan {
             return Box::pin(crate::fanout::exchange(att, request, n, fire_at, fire_kind)).await;
         }
+        // Only a complete (non-streaming, non-aggregated) raced attempt runs its exchange
+        // detached, so a loser dropped mid-race still reports its usage through its tail.
+        // A streaming or aggregated loser is cancelled with its stream: it has no final usage
+        // to recover and its line carries none. That loss is bounded by first-response-wins:
+        // the winner's usage is the usage the client was served.
         let detached = att.race.is_some() && !(plan.stream || aggregate);
         let sent = if detached {
             detached_exchange(&att, request, fire_at).await

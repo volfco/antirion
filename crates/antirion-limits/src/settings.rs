@@ -84,7 +84,9 @@ impl Default for LimitsSettings {
             estimation: EstimationSettings::default(),
             lease_ttl_us: 60_000_000,
             store_timeout_us: 100_000,
-            on_store_unavailable: OnUnavailable::LocalShare,
+            // The unspecified posture is `FailClosed` here and for budgets alike; `LocalShare`
+            // is an explicit per-declaration opt-in, never the silent default.
+            on_store_unavailable: OnUnavailable::FailClosed,
             headers: HeaderSettings {
                 ietf: true,
                 dialect: true,
@@ -310,6 +312,19 @@ mod tests {
 
     #[test]
     fn settings() {
+        assert_eq!(
+            LimitsSettings::default().on_store_unavailable,
+            OnUnavailable::FailClosed
+        );
+        assert_eq!(
+            LimitsSettings::from_value(None).on_store_unavailable,
+            OnUnavailable::FailClosed
+        );
+        assert_eq!(
+            LimitsSettings::from_value(Some(&json!({"on_store_unavailable": "local_share"})))
+                .on_store_unavailable,
+            OnUnavailable::LocalShare
+        );
         let l = LimitsSettings::from_value(Some(
             &json!({"lease_ttl": "6s", "headers": {"expose_reservation": true},
             "estimation": {"input": "upper_bound", "bytes_per_token": "4"}}),
