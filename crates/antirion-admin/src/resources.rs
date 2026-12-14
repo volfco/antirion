@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::call::Call;
 use crate::commit::{Proposal, api_write, merge_patch};
 use crate::error::AdminError;
-use crate::perms::{Verb, chain, is_tenancy, moved, owner, permission};
+use crate::perms::{Verb, chain, is_tenancy, moved, owner, permission, scope_chain};
 use crate::tenancy::{descendants, disable_owned_keys, implicit_default};
 use crate::{keys, pagination};
 
@@ -309,6 +309,74 @@ fn new_credential(
     Ok(Some((record, Some(cred.expose().to_owned()))))
 }
 
+/// The `(role, scope)` pairs of a user spec's `role_bindings`, in document order.
+fn binding_pairs(spec: &Value) -> Vec<(String, String)> {
+    spec.get("role_bindings")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|b| {
+                    Some((
+                        b.get("role")?.as_str()?.to_owned(),
+                        b.get("scope")?.as_str().unwrap_or("gateway").to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A user spec carries its role bindings, so the generic collection writes must apply the same
+/// grant rules as the dedicated role-bindings handlers: the role must be bindable at the scope,
+/// the caller must be able to grant it there, and nobody binds roles to themselves. Bindings
+/// being removed need the same grant ability the dedicated delete requires. Unchanged bindings
+/// pass through untouched.
+fn users_bindings_guard(call: &Call, name: &str, old: Option<&Value>, new: &Value) -> Result<(), AdminError> {
+    let before = old.map_or_else(Vec::new, binding_pairs);
+    let after = binding_pairs(new);
+    if before == after {
+        return Ok(());
+    }
+    let resource = format!("users/{name}");
+    let own = call.principal.user.as_deref() == Some(name);
+    for (role_name, scope_text) in after.iter().filter(|p| !before.contains(p)) {
+        let role = call
+            .snap
+            .identity
+            .roles
+            .resolve(role_name)
+            .ok_or_else(|| AdminError::forbidden("a role the caller holds itself"))
+            .map_err(|e| e.with_resource(resource.clone()))?;
+        let kind_of_scope = scope_text.split('/').next().unwrap_or_default();
+        let scope = antirion_identity::rbac::Scope::parse(scope_text)
+            .ok_or_else(|| AdminError::forbidden("a role the caller holds itself"))
+            .map_err(|e| e.with_resource(resource.clone()))?;
+        let scope_chain = scope_chain(&call.snap, &scope);
+        if !role.bindable_at().contains(&kind_of_scope)
+            || own
+            || !call.principal.may_grant(&role, &scope_chain)
+        {
+            return Err(AdminError::forbidden("a role the caller holds itself").with_resource(resource));
+        }
+    }
+    for (role_name, scope_text) in before.iter().filter(|p| !after.contains(p)) {
+        let scope = antirion_identity::rbac::Scope::parse(scope_text)
+            .ok_or_else(|| AdminError::forbidden("a role the caller holds itself"))
+            .map_err(|e| e.with_resource(resource.clone()))?;
+        let scope_chain = scope_chain(&call.snap, &scope);
+        let granted = call
+            .snap
+            .identity
+            .roles
+            .resolve(role_name)
+            .is_some_and(|r| call.principal.may_grant(&r, &scope_chain));
+        if own || !granted {
+            return Err(AdminError::forbidden("a role the caller holds itself").with_resource(resource));
+        }
+    }
+    Ok(())
+}
+
 /// Keys cannot change project, kind or secret after creation.
 fn key_immutables(c: &CollectionDef, name: &str, old: &Value, new: &Value) -> Result<(), AdminError> {
     if c.name != "keys" {
@@ -436,6 +504,9 @@ async fn create(call: &Call, c: &'static CollectionDef) -> Result<Response, Admi
     if c.name == "keys" {
         keys::prepare_new(call, &name, &mut spec).map_err(|e| e.with_resource(resource_name(c, &name)))?;
     }
+    if c.name == "users" {
+        users_bindings_guard(call, &name, None, &spec)?;
+    }
     let exists = call.snap.config.resource(c, &name).is_some()
         || (matches!(c.name, "organizations" | "teams" | "projects") && name == DEFAULT_TENANT);
     if exists {
@@ -483,6 +554,9 @@ async fn put(call: &Call, c: &'static CollectionDef, name: &str) -> Result<Respo
             if c.name == "keys" {
                 keys::check_update(call, name, old, &spec)?;
             }
+            if c.name == "users" {
+                users_bindings_guard(call, name, Some(old), &spec)?;
+            }
             write_and_render(call, c, name, spec, Verb::Update, None).await
         }
         None => {
@@ -494,6 +568,9 @@ async fn put(call: &Call, c: &'static CollectionDef, name: &str) -> Result<Respo
             check_if_match(call, None)?;
             if c.name == "keys" {
                 keys::prepare_new(call, name, &mut spec)?;
+            }
+            if c.name == "users" {
+                users_bindings_guard(call, name, None, &spec)?;
             }
             let credential = new_credential(call, c, &spec, None)?;
             write_and_render(call, c, name, spec, Verb::Create, credential).await
@@ -548,6 +625,9 @@ async fn patch(call: &Call, c: &'static CollectionDef, name: &str) -> Result<Res
     authorize_move(call, c, name, old, &spec)?;
     if c.name == "keys" {
         keys::check_update(call, name, old, &spec).map_err(|e| e.with_resource(resource_name(c, name)))?;
+    }
+    if c.name == "users" {
+        users_bindings_guard(call, name, Some(old), &spec)?;
     }
     write_and_render(call, c, name, spec, Verb::Update, None).await
 }
