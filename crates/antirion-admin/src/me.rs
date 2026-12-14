@@ -64,10 +64,22 @@ pub(crate) async fn edit_user(
     Ok(committed.generation)
 }
 
+/// A read-only personal token reads; it never writes — including to its owner's own account.
+/// The own-account handlers authenticate the human, not a permission, so they check this
+/// themselves instead of relying on `require()`.
+fn require_writable(call: &Call) -> Result<(), AdminError> {
+    if call.principal.read_only {
+        Err(AdminError::forbidden("a write permission"))
+    } else {
+        Ok(())
+    }
+}
+
 /// `PATCH /auth/me`: display name, title, and email (a local user's new email waits for the link
 /// mailed to it; following it is `PATCH /auth/me` with that `email_token`).
 pub(crate) async fn patch(call: &Call) -> Result<Response, AdminError> {
     call.allow_params(&[])?;
+    require_writable(call)?;
     let user = own_user(call)?;
     let m = call.json_body()?;
     let display_name = text(&m, "display_name", 200)?;
@@ -245,6 +257,7 @@ pub(crate) async fn prefs(call: &Call) -> Result<Response, AdminError> {
             Ok(call.json(StatusCode::OK, &v))
         }
         Method::PUT => {
+            require_writable(call)?;
             let v = preferences(&call.body)?;
             call.rt
                 .set_preferences(&user, &v)
@@ -262,6 +275,7 @@ pub(crate) async fn change_password(call: &Call) -> Result<Response, AdminError>
         return Err(AdminError::method_not_allowed("POST"));
     }
     call.allow_params(&[])?;
+    require_writable(call)?;
     let user = own_user(call)?;
     let m = call.json_body()?;
     let field = |name: &'static str| {
@@ -333,6 +347,7 @@ pub(crate) async fn tokens(call: &Call) -> Result<Response, AdminError> {
             Ok(call.json(StatusCode::OK, &json!({"items": items, "next_cursor": null})))
         }
         Method::POST => {
+            require_writable(call)?;
             call.allow_params(&[])?;
             let m = call.json_body()?;
             let now = call.rt.now();
@@ -404,6 +419,7 @@ pub(crate) async fn token(call: &Call, kid: &str) -> Result<Response, AdminError
     if call.method != Method::DELETE {
         return Err(AdminError::method_not_allowed("DELETE"));
     }
+    require_writable(call)?;
     call.allow_params(&[])?;
     let user = personal(call)?;
     let record = call

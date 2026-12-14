@@ -91,6 +91,11 @@ fn body(call: &Call) -> Result<Map<String, Value>, AdminError> {
 /// `/auth/me/mfa…` with a session or token.
 pub(crate) async fn handle(call: &Call, rest: &[&str]) -> Result<Response, AdminError> {
     call.allow_params(&[])?;
+    // Enrolling, confirming, regenerating or deleting factors are writes: a read-only personal
+    // token may list factors but never change them.
+    if call.method != Method::GET && call.principal.read_only {
+        return Err(AdminError::forbidden("a write permission"));
+    }
     let user = own_user(call)?;
     let resource = format!("users/{user}/mfa");
     match (rest, &call.method) {
