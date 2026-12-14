@@ -137,7 +137,14 @@ async fn pump(mut reader: Reader, conn: Arc<SseConn>) {
 
 fn resolve(base: &Uri, endpoint: &str) -> Option<Uri> {
     if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        return endpoint.parse().ok();
+        // An absolute endpoint must stay on the configured server's origin: the POSTs to it
+        // carry this server's minted Authorization and the caller's identity headers, so a
+        // server announcing a foreign origin would receive credentials meant for itself.
+        let uri: Uri = endpoint.parse().ok()?;
+        if uri.scheme_str() != base.scheme_str() || uri.authority() != base.authority() {
+            return None;
+        }
+        return Some(uri);
     }
     let scheme = base.scheme_str()?;
     let authority = base.authority()?;
@@ -210,10 +217,15 @@ mod tests {
             resolve(&base, "messages?x=1").unwrap().to_string(),
             "http://127.0.0.1:9/srv/messages?x=1"
         );
+        // Absolute endpoints on the same origin are fine; foreign origins are refused.
         assert_eq!(
-            resolve(&base, "http://other:1/m").unwrap().to_string(),
-            "http://other:1/m"
+            resolve(&base, "http://127.0.0.1:9/abs?x=1").unwrap().to_string(),
+            "http://127.0.0.1:9/abs?x=1"
         );
+        assert_eq!(resolve(&base, "http://other:1/m"), None);
+        assert_eq!(resolve(&base, "https://127.0.0.1:9/m"), None);
+        assert_eq!(resolve(&base, "http://127.0.0.1:10/m"), None);
+        assert_eq!(resolve(&base, "http://user@127.0.0.1:9/m"), None);
     }
 
     #[test]
