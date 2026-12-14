@@ -143,3 +143,6 @@ overflow-checks = false
 
 [profile.release.package.antirion-limits]
 overflow-checks = true
+
+[profile.release.package.antirion-dialects]
+overflow-checks = true

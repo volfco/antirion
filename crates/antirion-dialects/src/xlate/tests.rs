@@ -247,6 +247,25 @@ fn chat_chunk(delta: Value, finish: Option<&str>) -> Value {
 }
 
 #[test]
+fn chat_refusal_reaches_responses_as_a_refusal_part() {
+    let events = [
+        chat_chunk(json!({"refusal": "I can't say."}), None),
+        chat_chunk(json!({}), Some("refusal")),
+    ];
+    let frames = stream(Client::Responses, Upstream::Chat, &events);
+    let has_refusal_delta = frames.iter().any(|f| match f {
+        Frame::Named(v) => v["type"].as_str() == Some("response.refusal.delta"),
+        _ => false,
+    });
+    assert!(has_refusal_delta, "{frames:?}");
+    let done = frames.iter().any(|f| match f {
+        Frame::Named(v) => v["type"] == "response.content_part.done" && v["part"]["type"] == json!("refusal"),
+        _ => false,
+    });
+    assert!(done, "{frames:?}");
+}
+
+#[test]
 fn interleaved_chat_tool_calls_reach_anthropic_one_block_at_a_time() {
     let tc = |k: u64, mut element: Value| {
         element["index"] = k.into();

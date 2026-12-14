@@ -116,7 +116,12 @@ impl Recorder {
                 family: *family,
                 provider: provider_of(*family, provider),
             }),
-            Ev::End => self.thinking.clear(),
+            Ev::End => {
+                // A pending Gemini signature belongs to this answer's calls; it must not leak into
+                // the next request's turn.
+                self.thinking.clear();
+                self.call_signature = None;
+            }
             Ev::CallStart { id, .. } => self.call(id, None),
             Ev::Call { id, sig, .. } => {
                 let sig = sig.clone().or_else(|| self.call_signature.take());

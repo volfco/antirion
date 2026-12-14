@@ -74,7 +74,7 @@ pub(super) fn completed(u: &Reported, e_in: u64) -> (Usage, bool) {
             n.output = total.saturating_sub(e_in);
             estimated = true;
         }
-        (None, _, _) => {
+        (None, None, None) | (None, _, _) => {
             n.input = e_in;
             estimated = true;
         }

@@ -280,6 +280,53 @@ impl Enc {
         }
     }
 
+    fn message_text(&mut self, cx: &StreamCx, text: &str, refusal: bool, out: &mut Vec<Frame>) {
+        if text.is_empty() {
+            return;
+        }
+        let part_type = if refusal { "refusal" } else { "output_text" };
+        if !matches!(self.open, Open::Message { .. }) {
+            self.close(cx, None, out);
+            let id = format!("msg_{}", self.next_index());
+            let oi = self.add_item(
+                cx,
+                json!({"type": "message", "id": id, "status": "in_progress", "role": "assistant", "content": []}),
+                out,
+            );
+            self.open = Open::Message {
+                oi,
+                id,
+                parts: Vec::new(),
+                part: None,
+            };
+        }
+        let mut evs = Vec::new();
+        if let Open::Message { oi, id, parts, part } = &mut self.open {
+            if part.is_none() {
+                let ci = parts.len() as u64;
+                evs.push(
+                    json!({"type": "response.content_part.added", "item_id": id, "output_index": oi,
+                                "content_index": ci,
+                                "part": {"type": part_type, "text": "", "annotations": []}}),
+                );
+                *part = Some((ci, String::new(), refusal));
+            }
+            if let Some((ci, acc, part_refusal)) = part {
+                acc.push_str(text);
+                let t = if *part_refusal {
+                    "response.refusal.delta"
+                } else {
+                    "response.output_text.delta"
+                };
+                evs.push(json!({"type": t, "item_id": id, "output_index": oi,
+                                "content_index": ci, "delta": text}));
+            }
+        }
+        for v in evs {
+            self.emit(v, out);
+        }
+    }
+
     fn release(&mut self, cx: &StreamCx, all: bool, out: &mut Vec<Frame>) {
         while let Some(&key) = self.order.first() {
             let ready = self.held.get(&key).is_some_and(|h| h.done || all);
@@ -348,46 +395,8 @@ impl Enc {
                 }
                 self.close(cx, Some((sig, family)), out);
             }
-            Ev::Text { text, .. } | Ev::Refusal { text } => {
-                if text.is_empty() {
-                    return;
-                }
-                let refusal = matches!(self.stop, Some(Stop::Refusal));
-                if !matches!(self.open, Open::Message { .. }) {
-                    self.close(cx, None, out);
-                    let id = format!("msg_{}", self.next_index());
-                    let oi = self.add_item(
-                        cx,
-                        json!({"type": "message", "id": id, "status": "in_progress", "role": "assistant", "content": []}),
-                        out,
-                    );
-                    self.open = Open::Message {
-                        oi,
-                        id,
-                        parts: Vec::new(),
-                        part: None,
-                    };
-                }
-                let mut evs = Vec::new();
-                if let Open::Message { oi, id, parts, part } = &mut self.open {
-                    if part.is_none() {
-                        let ci = parts.len() as u64;
-                        evs.push(json!({"type": "response.content_part.added", "item_id": id, "output_index": oi,
-                                        "content_index": ci, "part": {"type": "output_text", "text": "", "annotations": []}}));
-                        *part = Some((ci, String::new(), refusal));
-                    }
-                    if let Some((ci, acc, _)) = part {
-                        acc.push_str(&text);
-                        evs.push(
-                            json!({"type": "response.output_text.delta", "item_id": id, "output_index": oi,
-                                        "content_index": ci, "delta": text}),
-                        );
-                    }
-                }
-                for v in evs {
-                    self.emit(v, out);
-                }
-            }
+            Ev::Refusal { text } => self.message_text(cx, &text, true, out),
+            Ev::Text { text, .. } => self.message_text(cx, &text, false, out),
             Ev::End => match self.open {
                 Open::Message { .. } => self.close_part(out),
                 Open::Reasoning { .. } => {

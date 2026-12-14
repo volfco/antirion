@@ -57,6 +57,7 @@ impl Stop {
             "stop" => Stop::EndTurn,
             "length" => Stop::MaxTokens,
             "tool_calls" | "function_call" => Stop::ToolUse,
+            "refusal" => Stop::Refusal,
             "content_filter" => Stop::ContentFilter,
             _ => Stop::Other,
         }
