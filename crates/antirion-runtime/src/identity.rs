@@ -319,6 +319,15 @@ fn default_tenant(parent: Option<&str>) -> TenantRt {
     }
 }
 
+/// Why a key's `expires_at` is unusable, if it is: an unparseable expiry must be a config
+/// error, never silently "never expires".
+fn expires_at_error(t: &TenantView) -> Option<String> {
+    match t.expires_at.as_deref() {
+        None => None,
+        Some(s) => UtcMicros::parse_rfc3339(s).err().map(|_| s.to_owned()),
+    }
+}
+
 /// A key as the data plane sees it: its tenancy chain, access block and permissions.
 fn key_rt(id: &IdentitySnapshot, name: &str, t: &TenantView, uid: ResourceUid, x: &Expansions<'_>) -> KeyRt {
     let project = t.project.clone().unwrap_or_else(|| DEFAULT_TENANT.to_owned());
@@ -469,6 +478,13 @@ pub fn compile(
         if t.kind.as_deref() == Some("jwt") {
             let key = key_rt(&id, name, &t, meta.map_or(ResourceUid::GATEWAY, |m| m.uid), &x);
             id.jwt_keys.insert(name.clone(), Arc::new(key));
+            if expires_at_error(&t).is_some() {
+                errors.push(ConfigError::new(
+                    &at.key("expires_at"),
+                    DetailCode::InvalidFormat,
+                    "expires_at is not an RFC 3339 time",
+                ));
+            }
             continue;
         }
         let stored = meta.and_then(|m| m.credential.as_ref());
@@ -494,16 +510,34 @@ pub fn compile(
             meta.map_or(ResourceUid::GATEWAY, |m| m.uid),
             &x,
         ));
+        if expires_at_error(&t).is_some() {
+            errors.push(ConfigError::new(
+                &at.key("expires_at"),
+                DetailCode::InvalidFormat,
+                "expires_at is not an RFC 3339 time",
+            ));
+        }
         if let Some(prev) = stored.and_then(|c| c.previous.as_ref()) {
-            let secret = KeySecret {
-                key: Arc::clone(&key),
-                verifier: prev.verifier.clone(),
-                valid_until: UtcMicros::parse_rfc3339(&prev.valid_until).ok(),
-            };
-            match prev.imported_digest() {
-                Some(digest) => id.imported.insert(digest.to_owned(), secret),
-                None => id.keys_by_kid.insert(prev.kid.clone(), secret),
-            };
+            // A rotated-out secret whose grace end does not parse must not become
+            // never-expiring: refuse the previous credential (and the document).
+            match UtcMicros::parse_rfc3339(&prev.valid_until) {
+                Ok(valid_until) => {
+                    let secret = KeySecret {
+                        key: Arc::clone(&key),
+                        verifier: prev.verifier.clone(),
+                        valid_until: Some(valid_until),
+                    };
+                    match prev.imported_digest() {
+                        Some(digest) => id.imported.insert(digest.to_owned(), secret),
+                        None => id.keys_by_kid.insert(prev.kid.clone(), secret),
+                    };
+                }
+                Err(_) => errors.push(ConfigError::new(
+                    &at.key("secret"),
+                    DetailCode::InvalidFormat,
+                    "the previous credential's valid_until is not an RFC 3339 time",
+                )),
+            }
         }
         let secret = KeySecret {
             key,
@@ -542,4 +576,42 @@ pub fn compile(
         ));
     }
     if errors.is_empty() { Ok(id) } else { Err(errors) }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::state::ConfigState;
+    use antirion_identity::{Credential, Pepper, Plane};
+
+    fn compile_with_key(spec: Value) -> Result<IdentitySnapshot, Vec<ConfigError>> {
+        let resolved = json!({"auth": {}, "keys": {"k": spec}});
+        let state = ConfigState {
+            generation: 1,
+            doc: resolved.clone(),
+            meta: Default::default(),
+        };
+        let pepper = Pepper::new(1, vec![7u8; 32]);
+        compile(&state, &resolved, &pepper)
+    }
+
+    #[test]
+    fn a_malformed_expires_at_is_a_config_error_not_never_expires() {
+        let secret = Credential::generate(Plane::Data).unwrap().expose().to_owned();
+        for bad in ["next tuesday", "2026-13-40T00:00:00Z", "", "123"] {
+            let errors = compile_with_key(json!({"secret": secret, "expires_at": bad})).unwrap_err();
+            assert!(
+                errors.iter().any(|e| e.path.to_string() == "keys.k.expires_at"),
+                "{bad:?}: {errors:?}"
+            );
+        }
+        // A well-formed expiry compiles and lands on the key.
+        let ok = compile_with_key(json!({"secret": secret, "expires_at": "2099-01-01T00:00:00Z"})).unwrap();
+        let key = ok.keys_by_kid.values().next().unwrap();
+        assert!(key.key.expires_at.is_some());
+        // No expiry at all still compiles (never expires by configuration, not by accident).
+        assert!(compile_with_key(json!({"secret": secret})).is_ok());
+    }
 }
