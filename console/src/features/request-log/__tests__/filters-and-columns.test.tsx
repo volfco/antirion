@@ -425,6 +425,37 @@ describe('the calls the gateway made for a request', () => {
     expect(screen.getByText(/cache lookups and routing, in the total/)).toBeInTheDocument();
   });
 
+  it('shows cached input tokens with their share of input', async () => {
+    useLogs.setState({ detail: emptySlot(), contentRetention: undefined });
+    server.use(
+      http.get('*/admin/v1/logs/:id', () =>
+        HttpResponse.json(
+          record({
+            usage: {
+              input: 200,
+              input_cache_read: 50,
+              input_cache_write: null,
+              input_cache_write_1h: null,
+              input_audio: null,
+              input_image: null,
+              input_video: null,
+              output: 40,
+              output_reasoning: null,
+              output_audio: null,
+              output_image: null,
+              total: null,
+              units: null,
+            },
+          }),
+        ),
+      ),
+    );
+    signInAs(['logs:read']);
+    render(<LogDrawer id="r1" onClose={() => undefined} onOpen={() => undefined} />);
+    expect(await screen.findByText('Cached input tokens')).toBeInTheDocument();
+    expect(screen.getByText('50 · 25% of input')).toBeInTheDocument();
+  });
+
   it('leaves the row out when the gateway made none', async () => {
     useLogs.setState({ detail: emptySlot(), contentRetention: undefined });
     server.use(

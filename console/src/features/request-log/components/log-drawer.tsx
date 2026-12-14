@@ -18,7 +18,14 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { api } from '@/lib/api/client';
 import type { LogRecord } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
-import { capitalize, formatCount, formatLatency, formatMoney, formatTokens } from '@/lib/format';
+import {
+  capitalize,
+  formatCount,
+  formatLatency,
+  formatMoney,
+  formatPercent,
+  formatTokens,
+} from '@/lib/format';
 import { formatClock, formatDate, zoneLabel } from '@/lib/time';
 import { usePreferences } from '@/stores/preferences';
 import { useShell } from '@/stores/shell';
@@ -610,7 +617,16 @@ export function LogDrawer({
                         }`,
                       },
                       ...(r.usage.input_cache_read
-                        ? [{ label: 'Cached input tokens', value: formatTokens(r.usage.input_cache_read) }]
+                        ? [
+                            {
+                              label: 'Cached input tokens',
+                              value: `${formatTokens(r.usage.input_cache_read)}${
+                                r.usage.input
+                                  ? ` · ${formatPercent(r.usage.input_cache_read / r.usage.input, 1)} of input`
+                                  : ''
+                              }`,
+                            },
+                          ]
                         : []),
                       {
                         label: 'Time to first token',
