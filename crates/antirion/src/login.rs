@@ -110,7 +110,11 @@ async fn call(
     let port = base.port_u16().unwrap_or(if https { 443 } else { 80 });
     let prefix = base.path().trim_end_matches('/');
     let uri: Uri = format!("{prefix}{path}").parse()?;
-    let tcp = tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+    // Resolve the host once and connect to the pinned addresses: a second resolution inside
+    // `connect` could answer a different address than the one the URL was checked against
+    // (DNS rebinding). The Host header still comes from the URL's authority.
+    let addrs = resolve_host(host.trim_matches(['[', ']']), port).await?;
+    let tcp = connect_pinned(&addrs)
         .await
         .with_context(|| format!("connecting to {}", target.admin_url))?;
     let payload = body.map(|b| Bytes::from(b.to_string())).unwrap_or_default();
@@ -161,6 +165,31 @@ async fn call(
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
     Ok(Answer { status, body })
+}
+
+/// The addresses `host` resolves to at `port`, in resolver order. Resolved once by the caller,
+/// so the address that is connected to is the address that was resolved.
+async fn resolve_host(host: &str, port: u16) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("resolving {host}"))?
+        .collect();
+    if addrs.is_empty() {
+        bail!("the admin URL's host {host} resolves to no address");
+    }
+    Ok(addrs)
+}
+
+/// Connects to the first of `addrs` that answers, trying each pinned address in order.
+async fn connect_pinned(addrs: &[std::net::SocketAddr]) -> std::io::Result<tokio::net::TcpStream> {
+    let mut last: Option<std::io::Error> = None;
+    for addr in addrs {
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no addresses")))
 }
 
 fn say(text: &str) {
@@ -292,4 +321,41 @@ pub(crate) async fn logout(target: &Target) -> anyhow::Result<()> {
     write_credentials(&path, &all)?;
     say("Signed out.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use super::{connect_pinned, resolve_host};
+
+    #[tokio::test]
+    async fn localhost_resolves_to_its_loopback_addresses() {
+        let addrs = resolve_host("localhost", 8081).await.expect("localhost resolves");
+        assert!(!addrs.is_empty());
+        assert!(addrs.iter().all(|a| a.port() == 8081), "{addrs:?}");
+        assert!(addrs.iter().all(|a| a.ip().is_loopback()), "{addrs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_numeric_host_resolves_to_itself() {
+        let addrs = resolve_host("127.0.0.1", 9000)
+            .await
+            .expect("a numeric host resolves");
+        assert_eq!(addrs, vec!["127.0.0.1:9000".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn connecting_tries_each_pinned_address_in_order() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = listener.local_addr().unwrap();
+        // A dead loopback port first (refused at once), then the live one: the pin list is
+        // walked in order and the first answer wins.
+        let dead: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let stream = connect_pinned(&[dead, live])
+            .await
+            .expect("the live address answers");
+        assert_eq!(stream.peer_addr().unwrap(), live);
+        assert!(connect_pinned(&[dead]).await.is_err());
+    }
 }

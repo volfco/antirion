@@ -115,6 +115,35 @@ async fn resolve_addr(listen: &str) -> anyhow::Result<SocketAddr> {
         .ok_or_else(|| anyhow!("the listen address {listen} resolves to nothing"))
 }
 
+/// Whether a node may start without a configured public origin. Emailed and single sign-on links
+/// are built from `auth.admin.public_origin`; without one they fall back to `http://localhost`
+/// (or, on loopback, to the request's Host), which is wrong for anyone who does not reach the
+/// node from this machine. So a non-loopback admin listener outside test mode needs the origin
+/// from the stored configuration, the startup document, or a node started without a config
+/// document. Cluster members are exempt: their first snapshot is empty by design and the origin
+/// arrives with the leader's configuration.
+fn require_public_origin(
+    admin: SocketAddr,
+    configured: Option<&str>,
+    startup_doc: Option<&str>,
+    node_origin: Option<&str>,
+    exempt: bool,
+) -> anyhow::Result<()> {
+    if exempt {
+        return Ok(());
+    }
+    let set = [configured, startup_doc, node_origin]
+        .into_iter()
+        .flatten()
+        .any(|o| !o.trim().is_empty());
+    if set || admin.ip().is_loopback() {
+        return Ok(());
+    }
+    bail!(
+        "auth.admin.public_origin must be set: the admin listener {admin} is not on loopback, so email and single sign-on links cannot be built from the request's Host header"
+    )
+}
+
 /// The shortest accepted bootstrap token, from any source an operator can influence. The
 /// generated token is always far longer; this refuses empty and guessable hand-written ones.
 pub(crate) const MIN_BOOTSTRAP_TOKEN: usize = 32;
@@ -549,6 +578,13 @@ pub async fn start(opts: ServeOptions) -> anyhow::Result<Node> {
         .map_err(|e| anyhow!(render_errors(&e)))?;
     let test = opts.test_mode.then(|| Arc::new(TestMode::new()));
     let statics = statics(&doc, &static_view, no_config);
+    require_public_origin(
+        admin_addr,
+        first.identity.settings.public_origin.as_deref(),
+        doc.pointer("/auth/admin/public_origin").and_then(Value::as_str),
+        statics.public_origin.as_deref(),
+        opts.test_mode || cluster,
+    )?;
     let rt = Arc::new(Runtime::new(RuntimeParts {
         first,
         test: test.clone(),
@@ -864,6 +900,22 @@ mod tests {
             serde_json::json!({"auth": {"admin": {"bootstrap_token": "01234567890123456789012345678901"}}});
         assert!(bootstrap_token(&doc, &dir, None).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_public_origin_is_required_off_loopback() {
+        let loopback: SocketAddr = "127.0.0.1:8081".parse().unwrap();
+        let open: SocketAddr = "0.0.0.0:8081".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.5:8081".parse().unwrap();
+        // Loopback, test mode, and every source of a configured origin each suffice.
+        assert!(require_public_origin(loopback, None, None, None, false).is_ok());
+        assert!(require_public_origin(open, None, None, None, true).is_ok());
+        assert!(require_public_origin(open, Some("https://gw.example"), None, None, false).is_ok());
+        assert!(require_public_origin(lan, None, Some("https://gw.example"), None, false).is_ok());
+        assert!(require_public_origin(lan, None, None, Some("http://localhost:8081"), false).is_ok());
+        // No origin anywhere off loopback refuses to start; a blank one is none.
+        assert!(require_public_origin(open, None, None, None, false).is_err());
+        assert!(require_public_origin(lan, Some(""), Some("  "), None, false).is_err());
     }
 
     #[test]

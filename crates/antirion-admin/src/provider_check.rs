@@ -17,7 +17,7 @@ use antirion_config::DetailCode;
 use antirion_core::audit::Outcome;
 use antirion_core::{RequestId, UtcMicros};
 use antirion_egress::{OutboundRequest, Payload};
-use antirion_identity::rbac::Scope;
+use antirion_identity::rbac::{AdminPrincipal, Scope};
 use antirion_limits::cost::CostStatus;
 use antirion_limits::estimate::OutSource;
 use antirion_limits::ledger::{CallTarget, LedgerLine, LineStatus, Purpose, Reserved, UsageSource};
@@ -626,6 +626,13 @@ fn result_json(p: &ProviderRt, t: &Tested) -> Value {
     })
 }
 
+/// Whether a fetched model list may import its prices into `pricing.models`: the import is on
+/// and the caller may apply config, the write the imported prices are. A read-only listing must
+/// not become a config write through this side effect.
+fn import_allowed(principal: &AdminPrincipal, enabled: bool) -> bool {
+    enabled && principal.allows("config:apply", &[Scope::Gateway])
+}
+
 /// Imports the prices of a just-fetched model list into `pricing.models`, when the upstream
 /// import is enabled; a failure to store them is logged, never failed to the operator.
 async fn import_prices(call: &Call, p: &ProviderRt, models: &[Listed]) {
@@ -882,7 +889,20 @@ pub(crate) async fn models(call: &Call, name: &str) -> Result<Response, AdminErr
                             models: Arc::clone(&models),
                         },
                     );
-                    import_prices(call, p, &models).await;
+                    // This GET writes `pricing.models` when it imports: only for a caller who may
+                    // apply config. Any other caller still gets the list; the import is skipped
+                    // (and logged), never an error here.
+                    if import_allowed(
+                        &call.principal,
+                        call.snap.pricing.settings.upstream_import.enabled,
+                    ) {
+                        import_prices(call, p, &models).await;
+                    } else if call.snap.pricing.settings.upstream_import.enabled {
+                        tracing::info!(
+                            provider = %p.name,
+                            "upstream model prices were not imported: the caller may not apply config"
+                        );
+                    }
                     Some((models, now))
                 }
                 Err(f) => {
@@ -975,6 +995,35 @@ mod tests {
             "connection test must hit OpenAI-compatible chat, got {}",
             req.uri
         );
+    }
+
+    #[test]
+    fn prices_import_only_for_a_caller_who_may_apply_config() {
+        use antirion_core::audit::ActorKind;
+        use antirion_identity::rbac::{Binding, Role};
+
+        fn principal(role: Role) -> AdminPrincipal {
+            AdminPrincipal {
+                kind: ActorKind::Token,
+                id: "t".into(),
+                user: None,
+                bindings: vec![Binding {
+                    role,
+                    scope: Scope::Gateway,
+                }],
+                read_only: false,
+            }
+        }
+
+        let admin = principal(Role::GatewayAdmin);
+        let viewer = principal(Role::GatewayViewer);
+        assert!(import_allowed(&admin, true));
+        assert!(!import_allowed(&admin, false), "the import switch still governs");
+        assert!(
+            !import_allowed(&viewer, true),
+            "providers:read alone must not write prices"
+        );
+        assert!(!import_allowed(&viewer, false));
     }
 
     #[test]

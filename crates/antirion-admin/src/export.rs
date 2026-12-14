@@ -97,10 +97,17 @@ enum Format {
     Ndjson,
 }
 
-/// One CSV field (RFC 4180): quoted when it holds a comma, quote or line break.
+/// One CSV field (RFC 4180): quoted when it holds a comma, quote or line break. A text cell a
+/// spreadsheet would run as a formula (it starts with `=`, `+`, `-` or `@`, after any leading
+/// whitespace) is prefixed with an apostrophe, which spreadsheets read as text, before the
+/// quoting rules above run. Only strings need this: a number or boolean the gateway renders is
+/// read back as a number or boolean, never as a formula.
 pub(crate) fn field(v: Option<&Value>) -> String {
     let text = match v {
         None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.trim_start().starts_with(['=', '+', '-', '@']) => {
+            format!("'{s}")
+        }
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     };
@@ -308,5 +315,31 @@ mod tests {
             COLUMNS.len(),
             "the separators and the comma inside \"a,b\""
         );
+    }
+
+    #[test]
+    fn formula_cells_are_prefixed_as_text() {
+        for cell in [
+            "=2+5",
+            "+SUM(A1:A9)",
+            "-2+5",
+            "@SUM(A1:A9)",
+            "  =2+5",
+            "\t=2+5",
+            "\t+cmd",
+        ] {
+            assert_eq!(
+                field(Some(&json!(cell))),
+                format!("'{cell}"),
+                "{cell:?} must not reach a spreadsheet as a formula"
+            );
+        }
+        // The prefix comes before the quoting rules, so a formula holding a comma stays one field.
+        assert_eq!(field(Some(&json!("=a,b"))), "\"'=a,b\"");
+        // Ordinary text, and values the gateway renders itself, are unchanged.
+        assert_eq!(field(Some(&json!("ada@example.test"))), "ada@example.test");
+        assert_eq!(field(Some(&json!(-5))), "-5");
+        assert_eq!(field(Some(&json!("a=b"))), "a=b");
+        assert_eq!(field(None), "");
     }
 }

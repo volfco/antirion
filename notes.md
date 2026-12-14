@@ -6,6 +6,7 @@
 - Verified landed: all CRITICAL items C-01…C-07, the authN/authZ hardening batch, the egress/MCP/PG/SMTP hardening batch. Regression tests landed with them.
 - Task order for the remaining findings: highest impact first (user decision, 2026-12-13).
 - Batch 1 of adversarial-review residuals (2026-12-14, uncommitted on `e9b9991`): headroom panic, YAML depth/alias order, observability singleton, model-id and passthrough dot segments. See `decisions.md` 2026-12-14 entry. Tests: `antirion-providers`, `antirion-config`, `antirion-pipeline` pass.
+- Batch 2 of adversarial-review residuals (2026-12-14, uncommitted on `7114a0b`): CSV formula prefix, run-before-applied change actions, `config:apply` gate on price import, loopback-only Host origin plus startup origin requirement, OIDC `email_verified`, SAML browser binding cookie, CLI DNS pinning. See `decisions.md` batch-2 entry; tests in `crates/antirion-admin`, `crates/antirion` and `change_request_action_retry.rs`.
 
 ## Task list (todo tool)
 1. Reconcile process gaps (done: console drawer test+decisions commit, decisions.md entries 2026-12-13)

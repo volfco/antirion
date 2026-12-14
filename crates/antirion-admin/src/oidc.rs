@@ -110,15 +110,40 @@ pub(crate) fn unbind(resp: &mut Response) {
     );
 }
 
+/// Whether a `Host` header names this machine: `localhost`, a loopback IP (`127.0.0.0/8`, `::1`),
+/// each with or without a port. Anything else is a name a caller chose, and links built from it
+/// (emailed resets and invitations, single sign-on callbacks) would point wherever that caller
+/// said: host-header poisoning.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else if host.parse::<std::net::IpAddr>().is_ok() {
+        host
+    } else {
+        host.split(':').next().unwrap_or_default()
+    };
+    let name = name.trim_end_matches('.');
+    name.eq_ignore_ascii_case("localhost")
+        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 pub(crate) fn own_origin(rt: &Runtime, headers: &HeaderMap) -> String {
-    if let Some(o) = rt.gens.load().identity.settings.public_origin.clone() {
-        return o.trim_end_matches('/').to_owned();
+    if let Some(o) = rt.public_origin().filter(|o| !o.trim().is_empty()) {
+        return o;
     }
     let host = headers
         .get(http::header::HOST)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost");
-    format!("http://{host}")
+        .unwrap_or_default();
+    // The request's Host is trusted only on loopback, where the caller is this machine anyway.
+    // Elsewhere the links go to the plain-localhost last resort rather than to a caller-chosen
+    // name; setting `auth.admin.public_origin` (required off loopback at startup) fixes them.
+    if is_loopback_host(host) {
+        format!("http://{host}")
+    } else {
+        "http://localhost".to_owned()
+    }
 }
 
 pub(crate) fn fetch_cx(
@@ -267,6 +292,13 @@ pub(crate) fn refused(message: &str) -> AdminError {
     AdminError::new(StatusCode::FORBIDDEN, "forbidden", message.to_owned())
 }
 
+/// Whether the ID token says the provider verified the email address it names. An `email` claim
+/// alone is the provider's word for an unverified, possibly someone else's, address; only the
+/// boolean `true` counts.
+fn email_verified(claims: &serde_json::Map<String, Value>) -> bool {
+    claims.get("email_verified") == Some(&Value::Bool(true))
+}
+
 fn claim_values(claims: &serde_json::Map<String, Value>, name: &str) -> Vec<String> {
     match jwt::claim(claims, name) {
         Some(Value::String(s)) => vec![s.clone()],
@@ -387,6 +419,11 @@ async fn finish(
         .and_then(Value::as_str)
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| refused("The ID token names no email address."))?;
+    if !email_verified(&t.claims) {
+        return Err(refused(
+            "The ID token does not confirm that the email address is verified.",
+        ));
+    }
     if let Some(domains) = &p.allowed_email_domains {
         let domain = email.rsplit_once('@').map_or("", |(_, d)| d);
         if !domains.iter().any(|d| d.eq_ignore_ascii_case(domain)) {
@@ -617,6 +654,52 @@ mod tests {
         assert!(bound(&headers, "state-1"));
         assert!(!bound(&headers, "state-2"));
         assert!(!bound(&HeaderMap::new(), "state-1"));
+    }
+
+    #[test]
+    fn only_a_loopback_host_may_supply_the_origin() {
+        for host in [
+            "localhost",
+            "localhost:8081",
+            "LOCALHOST:8081",
+            "127.0.0.1",
+            "127.0.0.1:8081",
+            "127.5.0.9:9000",
+            "[::1]",
+            "[::1]:8081",
+            "::1",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "",
+            "evil.example",
+            "evil.example:443",
+            "localhost.evil.example",
+            "192.168.1.5",
+            "10.0.0.1:8081",
+            "[fd00::1]:8081",
+            "gw.lan:8081",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn only_a_true_email_verified_claim_counts() {
+        let claims = |v: Value| {
+            let mut m = serde_json::Map::new();
+            m.insert("email_verified".into(), v);
+            m
+        };
+        assert!(email_verified(&claims(json!(true))));
+        assert!(!email_verified(&claims(json!(false))));
+        assert!(
+            !email_verified(&claims(json!("true"))),
+            "the string is not the claim"
+        );
+        assert!(!email_verified(&claims(json!(1))));
+        assert!(!email_verified(&serde_json::Map::new()), "absent is not verified");
     }
 
     #[test]

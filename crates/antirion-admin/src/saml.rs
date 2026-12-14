@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 
 use crate::call::Call;
 use crate::error::AdminError;
-use crate::oidc::{SignedIn, own_origin, redirect, refused, return_to, safe_return, unavailable};
+use crate::oidc::{
+    SignedIn, bind, bound, own_origin, redirect, refused, return_to, safe_return, unavailable, unbind,
+};
 use crate::sso::{Failure, Landing, settle};
 
 const REQUEST_LIFETIME: Duration = Duration::from_secs(600);
@@ -99,7 +101,17 @@ pub(crate) async fn login(
     {
         return Err(unavailable());
     }
-    Ok(redirect(&location))
+    // Bind this browser to the request, as an OIDC `state` is bound: the assertion consumer
+    // service only accepts the response in the browser that started the sign-in. The request id
+    // is no secret; equality of the cookie is the proof.
+    let mut resp = redirect(&location);
+    bind(&mut resp, &id);
+    Ok(resp)
+}
+
+/// Whether the browser that sent `headers` started the sign-in `request_id` names.
+fn browser_bound(headers: &HeaderMap, request_id: &str) -> bool {
+    bound(headers, request_id)
 }
 
 /// The public steps: `login` and `metadata` (GET) and `acs` (POST), before any credential.
@@ -239,6 +251,12 @@ async fn answering(
 ) -> Result<Answering, AdminError> {
     match claimed {
         Some(id) => {
+            // A solicited response is accepted only from the browser that started this sign-in;
+            // the server-side pending request alone would let anyone holding the IdP's response
+            // replay it into their own session. IdP-initiated sign-ins (below) need no cookie.
+            if !browser_bound(headers, &id) {
+                return Err(stale(&SamlError::InResponseTo));
+            }
             let login = rt
                 .pending_login(&format!("{LOGIN_PREFIX}{id}"))
                 .await
@@ -271,11 +289,21 @@ pub(crate) async fn acs(
 ) -> Result<Response, AdminError> {
     let (p, xml, on) = match Box::pin(answered(rt, name, headers, body)).await {
         Ok(found) => found,
-        Err(e) => return settle(rt, headers, &Landing::SignIn, Err(e)),
+        Err(e) => {
+            return settle(rt, headers, &Landing::SignIn, Err(e)).map(|mut resp| {
+                unbind(&mut resp);
+                resp
+            });
+        }
     };
     let landing = Landing::of(on.test, &on.return_to);
     let result = Box::pin(consume(rt, name, headers, &p, &xml, on)).await;
-    settle(rt, headers, &landing, result)
+    // The response settled this sign-in, in success or in a redirect failure: clear the binding,
+    // as the OIDC and OAuth callbacks do.
+    settle(rt, headers, &landing, result).map(|mut resp| {
+        unbind(&mut resp);
+        resp
+    })
 }
 
 /// The provider, the response document and the sign-in it answers.
@@ -548,7 +576,39 @@ pub(crate) async fn resync(call: &Call, name: &str) -> Result<Response, AdminErr
 
 #[cfg(test)]
 mod tests {
-    use super::is_address;
+    use http::header::{COOKIE, SET_COOKIE};
+    use http::{HeaderMap, HeaderValue};
+
+    use super::{browser_bound, is_address};
+    use crate::oidc::{bind, redirect};
+
+    #[test]
+    fn a_saml_sign_in_is_bound_to_the_browser_that_started_it() {
+        let mut resp = redirect("/x");
+        bind(&mut resp, "_request-1");
+        let set = resp
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"), "{set}");
+        let cookie = set.split(';').next().unwrap_or_default().to_owned();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_str(&format!("a=b; {cookie}")).unwrap_or_else(|_| unreachable!()),
+        );
+        assert!(browser_bound(&headers, "_request-1"));
+        assert!(
+            !browser_bound(&headers, "_request-2"),
+            "another sign-in's browser"
+        );
+        assert!(
+            !browser_bound(&HeaderMap::new(), "_request-1"),
+            "no cookie, no entry"
+        );
+    }
 
     #[test]
     fn an_address_has_one_at_between_two_parts() {

@@ -569,12 +569,40 @@ async fn apply(call: &Call, row: PendingRequest, mut body: Value) -> Result<Resp
     );
     let list = change_secrets::literal(&call.rt.sealer, &body)?;
     change_secrets::forget(&mut body);
-    if body.get("_action").is_some() {
-        body["state"] = json!("applied");
-        finish(call, &row, &body).await?;
+    if let Some(action) = body.get("_action").and_then(Value::as_str).map(str::to_owned) {
+        // Run the action first and mark the request applied only after it succeeded: marking it
+        // first would lose the action for good if the run failed or the node stopped between the
+        // two. A failed run leaves the request approved (its sealed literals stay in the store),
+        // so the apply can be retried; the actions are idempotent, so retrying one that ran but
+        // could not be recorded is safe too.
         let change = list.first().cloned().unwrap_or(Value::Null);
-        let action = body["_action"].as_str().unwrap_or_default().to_owned();
-        let resp = Box::pin(crate::change_control::run_approved(call, &action, &change, &note)).await?;
+        let resp = match Box::pin(crate::change_control::run_approved(call, &action, &change, &note)).await {
+            Ok(resp) => resp,
+            Err(e) => {
+                tracing::warn!(change_request = %id, action = %action, error = %e.code, "an approved action failed; the request stays approved for a retry");
+                call.audit_with(
+                    "POST change_requests:apply",
+                    &format!("change_requests/{id}"),
+                    Outcome::Failed,
+                    e.status,
+                    json!({"action": action, "error": e.code, "state": body["state"]}),
+                )
+                .await;
+                return Err(e);
+            }
+        };
+        body["state"] = json!("applied");
+        if let Err(e) = finish(call, &row, &body).await {
+            call.audit_with(
+                "POST change_requests:apply",
+                &format!("change_requests/{id}"),
+                Outcome::Failed,
+                e.status,
+                json!({"action": action, "error": e.code, "state": "approved"}),
+            )
+            .await;
+            return Err(e);
+        }
         event(call, "change_request.applied", &body);
         return Ok(resp);
     }
