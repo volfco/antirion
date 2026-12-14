@@ -122,7 +122,7 @@ impl PgStore {
         merge: SketchMerge,
     ) -> Result<(), StoreError> {
         let find = format!(
-            "SELECT {} FROM log_rollups WHERE grain_s = $1 AND start_us = $2 AND node_id = $3 AND dims_key = $4",
+            "SELECT {} FROM log_rollups WHERE grain_s = $1 AND start_us = $2 AND node_id = $3 AND dims_key = $4 FOR UPDATE",
             rollup::columns()
         );
         let write = rollup::upsert(true);

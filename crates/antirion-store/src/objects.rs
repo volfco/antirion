@@ -3,6 +3,7 @@
 //! provider's id, with a JSON body of what the gateway keeps about the object.
 
 use rusqlite::{OptionalExtension, params};
+use tokio_postgres::types::ToSql;
 
 use crate::{Store, StoreError, to_i64};
 
@@ -144,41 +145,59 @@ impl Store {
         }
     }
 
-    /// The object a provider's own id maps to.
+    /// The object a provider's own id maps to; with `project`, the object of that project only.
     pub async fn object_by_upstream(
         &self,
         kind: &str,
         provider: &str,
         upstream_id: &str,
+        project: Option<&str>,
     ) -> Result<Option<UpstreamObject>, StoreError> {
         let (kind, provider, upstream_id) = (kind.to_owned(), provider.to_owned(), upstream_id.to_owned());
+        let project = project.map(str::to_owned);
         match self {
             Store::Sqlite(s) => {
                 s.call(move |c| {
-                    Ok(c.query_row(
-                        &format!(
-                            "SELECT {COLUMNS} FROM upstream_objects
-                             WHERE kind = ?1 AND provider = ?2 AND upstream_id = ?3 ORDER BY created_us LIMIT 1"
-                        ),
-                        params![kind, provider, upstream_id],
-                        row,
-                    )
-                    .optional()?)
+                    let sql = format!(
+                        "SELECT {COLUMNS} FROM upstream_objects
+                         WHERE kind = ?1 AND provider = ?2 AND upstream_id = ?3 {{p}}
+                         ORDER BY created_us LIMIT 1"
+                    );
+                    match project.as_deref() {
+                        Some(project) => Ok(c
+                            .query_row(
+                                &sql.replace("{p}", "AND project = ?4"),
+                                params![kind, provider, upstream_id, project],
+                                row,
+                            )
+                            .optional()?),
+                        None => Ok(c
+                            .query_row(&sql.replace("{p}", ""), params![kind, provider, upstream_id], row)
+                            .optional()?),
+                    }
                 })
                 .await
             }
-            Store::Postgres(p) => p
-                .rows(
-                    &format!(
+            Store::Postgres(p) => {
+                let mut params: Vec<&(dyn ToSql + Sync)> = vec![&kind, &provider, &upstream_id];
+                if let Some(project) = &project {
+                    params.push(project);
+                }
+                let sql = if project.is_some() {
+                    format!(
                         "SELECT {COLUMNS} FROM upstream_objects
-                         WHERE kind = $1 AND provider = $2 AND upstream_id = $3 ORDER BY created_us LIMIT 1"
-                    ),
-                    &[&kind, &provider, &upstream_id],
-                )
-                .await?
-                .first()
-                .map(pg_row)
-                .transpose(),
+                         WHERE kind = $1 AND provider = $2 AND upstream_id = $3 AND project = $4
+                         ORDER BY created_us LIMIT 1"
+                    )
+                } else {
+                    format!(
+                        "SELECT {COLUMNS} FROM upstream_objects
+                         WHERE kind = $1 AND provider = $2 AND upstream_id = $3
+                         ORDER BY created_us LIMIT 1"
+                    )
+                };
+                p.rows(&sql, &params).await?.first().map(pg_row).transpose()
+            }
         }
     }
 
@@ -297,6 +316,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upstream_lookup_is_scoped_to_the_project() {
+        let dir = std::env::temp_dir().join(format!(
+            "antirion-store-objects-scoped-{:x}",
+            antirion_core::ResourceUid::random().0
+        ));
+        let store = Store::open_embedded(&dir).unwrap();
+        store.put_object(obj("file", "f2", "a", "up-9", 1)).await.unwrap();
+        store.put_object(obj("file", "f9", "b", "up-9", 2)).await.unwrap();
+        let got_a = store
+            .object_by_upstream("file", "p", "up-9", Some("a"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got_a.id, "f2");
+        let got_b = store
+            .object_by_upstream("file", "p", "up-9", Some("b"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got_b.id, "f9");
+        let got_c = store
+            .object_by_upstream("file", "p", "up-9", Some("c"))
+            .await
+            .unwrap();
+        assert!(got_c.is_none(), "another project's object is never returned");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn objects_are_mapped_listed_swapped_and_deleted() {
         let dir = std::env::temp_dir().join(format!(
             "antirion-store-objects-{:x}",
@@ -312,7 +360,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .object_by_upstream("file", "p", "up-2")
+                .object_by_upstream("file", "p", "up-2", None)
                 .await
                 .unwrap()
                 .unwrap()

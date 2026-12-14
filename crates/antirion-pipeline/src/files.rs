@@ -205,7 +205,7 @@ pub(crate) async fn map_upstream_file(
     match cx
         .rt
         .store
-        .object_by_upstream("file", provider, upstream_id)
+        .object_by_upstream("file", provider, upstream_id, Some(project))
         .await
     {
         Ok(Some(o)) if o.project == project => return Ok(o.id),

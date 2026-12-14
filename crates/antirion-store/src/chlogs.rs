@@ -335,32 +335,50 @@ impl ClickHouseLogs {
     }
 
     /// Replaces a record's JSON with a newer version of its row; false when no record has that id.
+    /// Two concurrent writers find the same version and both write it; this loops until a write
+    /// with its own content is kept, so concurrent updates converge instead of overwriting.
     pub async fn update(&self, id: &str, record: String) -> Result<bool, StoreError> {
         self.ready().await?;
-        let current: Option<Record> = self
-            .client
-            .query("SELECT ?fields FROM request_logs FINAL WHERE id = ? LIMIT 1")
-            .bind(id)
-            .fetch_optional()
-            .await
-            .map_err(|e| err(&e))?;
-        let Some(mut row) = current else {
-            return Ok(false);
-        };
-        row.record = record;
-        row.version = row.version.saturating_add(1);
-        let mut insert = self
-            .client
-            .insert::<Record>("request_logs")
-            .await
-            .map_err(|e| err(&e))?
-            .with_timeouts(
-                Some(self.settings.insert_timeout),
-                Some(self.settings.insert_timeout),
-            );
-        insert.write(&row).await.map_err(|e| err(&e))?;
-        insert.end().await.map_err(|e| err(&e))?;
-        Ok(true)
+        for _ in 0..3 {
+            let current: Option<Record> = self
+                .client
+                .query("SELECT ?fields FROM request_logs FINAL WHERE id = ? LIMIT 1")
+                .bind(id)
+                .fetch_optional()
+                .await
+                .map_err(|e| err(&e))?;
+            let Some(mut row) = current else {
+                return Ok(false);
+            };
+            row.record = record.clone();
+            row.version = row.version.saturating_add(1);
+            let mut insert = self
+                .client
+                .insert::<Record>("request_logs")
+                .await
+                .map_err(|e| err(&e))?
+                .with_timeouts(
+                    Some(self.settings.insert_timeout),
+                    Some(self.settings.insert_timeout),
+                );
+            insert.write(&row).await.map_err(|e| err(&e))?;
+            insert.end().await.map_err(|e| err(&e))?;
+            let check: Option<String> = self
+                .client
+                .query("SELECT record FROM request_logs FINAL WHERE id = ?")
+                .bind(id)
+                .fetch_optional()
+                .await
+                .map_err(|e| err(&e))?;
+            match check {
+                Some(r) if r == record => return Ok(true),
+                _ => continue,
+            }
+        }
+        Err(StoreError::LogStore {
+            message: format!("update of record {id} did not converge in 3 attempts"),
+            outage: false,
+        })
     }
 
     /// Deletes the records that started before `before_us` and the content of those that started

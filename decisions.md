@@ -146,3 +146,10 @@
 - **Choices considered**: worst_case unit-component gap — +1 nUSD cushion when anything unit priced (chosen); incurred classes — add `InputCacheRead` to always-incurred input (chosen); fan-out sibling usage — merge reported-usage fieldwise into `pending_error_usage` instead of overwriting (chosen `reqlog::Usage::add`); batch exactly-once — keep CAS-before-settle vs settle-then-CAS (chosen settle-then-CAS: ledger append is idempotent, so a retry over-charges at most; a crash before the CAS no longer strands settled=true forever).
 - **Note**: a second independent review had been authorized; its 30-minute run timed out, so a resumed child produced the findings; the pipeline executor verified tests itself.
 - **Reasoning**: the ledger and the budgets are the money boundary; silent loss dominates over-charge here.
+
+## 2026-12-14 — Store facts: statement_timeout is not an outage; rollups and erasure converge
+
+- **Scope (major)** (`crates/antirion-store/src/{lib,pg/logs,chlogs,objects}.rs`)
+- **Choices considered**: 57014 in `08|53|57` class match vs specific stateclass match (chosen: `08`/`53` connection+resources and `57P01-03` operator interventions → outage; `57014` statement_timeout → not outage, server answers); pg rollup read-modify-write vs `SELECT ... FOR UPDATE` on the merge transaction (chosen FOR UPDATE; sqlite serialization unchanged); ClickHouse read-then-insert vs verify-and-retry update with fresh version CAS (chosen bounded 3-attempt converge loop); object_by_upstream cross-project ambiguity (chosen: `project` parameter scoped by callers; new test asserts other project's object never returns).
+- **Resolution of the review conflict**: `put_record_once` is two autocommit statements, but the delete only expires stale rows; the delete ordering does not reopen the replay claim — no change. R1 finding verified as not exploitable as described (review note #REFUTED/DOWNGRADED kept).
+- **Reasoning**: fat/mismatch `statement_timeout` errors spuriously took the counter store out of use; merges and scoped object lookups are money paths under concurrency.

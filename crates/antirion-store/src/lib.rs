@@ -82,12 +82,17 @@ pub enum StoreError {
     LogStore { message: String, outage: bool },
 }
 
+/// What a class of SQLSTATE tells: `08` connection and `53` insufficient resource are server
+/// failures; `57P01..03` (operator intervention) are server restarts; everything else is the
+/// statement's own error. `57014` is `statement_timeout`: a client deadline fired, the store
+/// itself is answering.
+fn outage_stateclass(state: &str) -> bool {
+    matches!(state.get(..2), Some("08" | "53")) || matches!(state, "57P01" | "57P02" | "57P03")
+}
+
 impl From<tokio_postgres::Error> for StoreError {
     fn from(e: tokio_postgres::Error) -> StoreError {
-        let outage = match e.code() {
-            None => true,
-            Some(code) => matches!(code.code().get(..2), Some("08" | "53" | "57")),
-        };
+        let outage = e.code().is_none_or(|code| outage_stateclass(code.code()));
         StoreError::Postgres {
             message: e.to_string(),
             outage,
@@ -565,6 +570,17 @@ mod tests {
 
     fn uuid_like() -> String {
         format!("{:x}", antirion_core::ResourceUid::random().0)
+    }
+
+    #[test]
+    fn outages_are_connection_and_operator_states_not_statement_timeout() {
+        assert!(outage_stateclass("08000"));
+        assert!(outage_stateclass("08412"));
+        assert!(outage_stateclass("53300"));
+        assert!(outage_stateclass("57P01"));
+        assert!(!outage_stateclass("57014"));
+        assert!(!outage_stateclass("25000"));
+        assert!(!outage_stateclass("57500"));
     }
 
     fn entry(n: usize, outcome: Outcome) -> AuditEntry {
