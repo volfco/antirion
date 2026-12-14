@@ -35,12 +35,25 @@ pub(crate) struct PasswordRecord {
     pub(crate) changed_us: i64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Lockout {
+    /// Wrong passwords. Cleared by a successful password step.
     #[serde(default)]
     failures: Vec<i64>,
+    /// Wrong second factors. NOT cleared by a successful password step (that would let a
+    /// known password buy unlimited fresh challenges); cleared only by completing sign-in.
+    #[serde(default)]
+    mfa_failures: Vec<i64>,
     #[serde(default)]
     until: Option<i64>,
+}
+
+impl Lockout {
+    /// Failures of both kinds inside the window starting at `start`.
+    fn recent(&self, start: i64) -> usize {
+        self.failures.iter().filter(|t| **t > start).count()
+            + self.mfa_failures.iter().filter(|t| **t > start).count()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,45 +120,96 @@ impl Runtime {
         }
     }
 
+    /// Applies `f` to the user's lockout record through a compare-and-swap loop, so parallel
+    /// failures (password guesses, second-factor guesses) cannot overwrite each other's
+    /// counts. Falls back to a plain write only after the loop is exhausted.
+    async fn mutate_lockout(
+        &self,
+        user: &str,
+        f: impl Fn(&mut Lockout),
+    ) -> Result<Option<Lockout>, IdentityError> {
+        for _ in 0..32 {
+            let current = self.read_record::<Lockout>(kind::LOCKOUT, user).await?;
+            let mut next = current.as_ref().map_or_else(Lockout::default, |(_, l)| l.clone());
+            f(&mut next);
+            let body = serde_json::to_string(&next).map_err(|_| IdentityError::Internal)?;
+            let done = match &current {
+                Some((rec, _)) => {
+                    self.store
+                        .swap_record(kind::LOCKOUT, user, &rec.body, &body)
+                        .await?
+                }
+                None => {
+                    self.store
+                        .put_record_once(
+                            antirion_store::IdentityRecord {
+                                kind: kind::LOCKOUT.to_owned(),
+                                id: user.to_owned(),
+                                user: user.to_owned(),
+                                expires_us: None,
+                                body,
+                            },
+                            self.now().0,
+                        )
+                        .await?
+                }
+            };
+            if done {
+                return Ok(Some(next));
+            }
+        }
+        Ok(None)
+    }
+
     async fn locked_until(&self, user: &str) -> Result<Option<Duration>, IdentityError> {
         let snap = self.gens.load();
         let c = &snap.identity.console;
         let now = self.now();
-        let Some((_, mut l)) = self.read_record::<Lockout>(kind::LOCKOUT, user).await? else {
+        let Some((_, l)) = self.read_record::<Lockout>(kind::LOCKOUT, user).await? else {
             return Ok(None);
         };
-        let start = now.0.saturating_sub(micros(c.lockout_window));
-        l.failures.retain(|t| *t > start);
         if let Some(until) = l.until.filter(|u| *u > now.0) {
             return Ok(Some(Duration::from_micros(
                 u64::try_from(until - now.0).unwrap_or(0).max(1_000_000),
             )));
         }
-        if l.failures.len() >= usize::try_from(c.lockout_failures).unwrap_or(usize::MAX) {
+        let start = now.0.saturating_sub(micros(c.lockout_window));
+        let recent = l.recent(start);
+        if recent >= usize::try_from(c.lockout_failures).unwrap_or(usize::MAX) {
             let until = now.0.saturating_add(micros(c.lockout_duration));
-            l.until = Some(until);
-            self.write_record(kind::LOCKOUT, user, user, None, &l).await?;
+            self.mutate_lockout(user, move |l| {
+                if l.until.is_none_or(|u| u <= now.0) {
+                    l.until = Some(until);
+                }
+            })
+            .await?;
             return Ok(Some(c.lockout_duration));
         }
         Ok(None)
     }
 
-    async fn record_failure(&self, user: &str) -> Result<(), IdentityError> {
+    async fn record_failure(&self, user: &str, mfa: bool) -> Result<(), IdentityError> {
         let snap = self.gens.load();
         let c = &snap.identity.console;
         let now = self.now();
-        let mut l = self
-            .read_record::<Lockout>(kind::LOCKOUT, user)
-            .await?
-            .map(|(_, l)| l)
-            .unwrap_or_default();
-        let start = now.0.saturating_sub(micros(c.lockout_window));
-        l.failures.retain(|t| *t > start);
-        l.failures.push(now.0);
-        if l.failures.len() >= usize::try_from(c.lockout_failures).unwrap_or(usize::MAX) {
-            l.until = Some(now.0.saturating_add(micros(c.lockout_duration)));
-        }
-        self.write_record(kind::LOCKOUT, user, user, None, &l).await
+        let threshold = usize::try_from(c.lockout_failures).unwrap_or(usize::MAX);
+        let window = micros(c.lockout_window);
+        let duration = micros(c.lockout_duration);
+        self.mutate_lockout(user, move |l| {
+            let start = now.0.saturating_sub(window);
+            l.failures.retain(|t| *t > start);
+            l.mfa_failures.retain(|t| *t > start);
+            if mfa {
+                l.mfa_failures.push(now.0);
+            } else {
+                l.failures.push(now.0);
+            }
+            if l.recent(start) >= threshold {
+                l.until = Some(now.0.saturating_add(duration));
+            }
+        })
+        .await?;
+        Ok(())
     }
 
     /// The user's stored password, when it has one.
@@ -173,6 +237,9 @@ impl Runtime {
             _ => None,
         };
         let (webauthn_state, webauthn) = assertion.map_or((None, None), |(s, o)| (Some(s), Some(o)));
+        // One live challenge per user: minting a new one voids pending ones, so attempts
+        // cannot be multiplied by stacking challenges.
+        self.store.delete_records_of(user, &[kind::CHALLENGE]).await?;
         let (challenge, digest) = token()?;
         let expires = self.now().saturating_add(CHALLENGE_TTL);
         let body = Challenge {
@@ -205,20 +272,27 @@ impl Runtime {
         Ok((digest, body))
     }
 
-    /// Counts a wrong second factor against a challenge, voiding it after a few.
-    async fn challenge_failed(&self, digest: &str, c: &Challenge) -> Result<(), IdentityError> {
-        let Some(rec) = self.store.record(kind::CHALLENGE, digest).await? else {
-            return Ok(());
-        };
-        let mut next = c.clone();
-        next.attempts += 1;
-        if next.attempts >= CHALLENGE_ATTEMPTS {
-            self.store.delete_record(kind::CHALLENGE, digest).await?;
-        } else {
+    /// Counts a wrong second factor against a challenge, voiding it after a few. The count is
+    /// a compare-and-swap loop: parallel guesses cannot lose increments and stretch the cap.
+    async fn challenge_failed(&self, digest: &str) -> Result<(), IdentityError> {
+        for _ in 0..32 {
+            let Some(rec) = self.store.record(kind::CHALLENGE, digest).await? else {
+                return Ok(());
+            };
+            let mut next: Challenge = serde_json::from_str(&rec.body).map_err(|_| IdentityError::Internal)?;
+            next.attempts += 1;
+            if next.attempts >= CHALLENGE_ATTEMPTS {
+                self.store.delete_record(kind::CHALLENGE, digest).await?;
+                return Ok(());
+            }
             let body = serde_json::to_string(&next).map_err(|_| IdentityError::Internal)?;
-            self.store
+            if self
+                .store
                 .swap_record(kind::CHALLENGE, digest, &rec.body, &body)
-                .await?;
+                .await?
+            {
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -260,7 +334,7 @@ impl Runtime {
         let (Some(user), Some(stored), true) = (user, stored, matches) else {
             self.count_failure(ip);
             if let Some(u) = self.user_by_email(email) {
-                self.record_failure(&u).await?;
+                self.record_failure(&u, false).await?;
             }
             return Err(IdentityError::Unauthenticated);
         };
@@ -272,7 +346,9 @@ impl Runtime {
                 return Err(IdentityError::Unauthenticated);
             }
         }
-        self.store.delete_record(kind::LOCKOUT, &user).await?;
+        // A correct password clears password failures only; second-factor failures stay
+        // counted (see Lockout::mfa_failures).
+        self.mutate_lockout(&user, |l| l.failures.clear()).await?;
         if password::needs_rehash(&stored.hash) {
             let presented = password_text.to_owned();
             if let Ok(Ok(h)) = tokio::task::spawn_blocking(move || password::hash(&presented)).await {
@@ -299,6 +375,11 @@ impl Runtime {
         }
         self.throttle_client(client.ip.as_deref())?;
         let (digest, c) = self.challenge(challenge).await?;
+        // Wrong second factors lock the account like wrong passwords do; without this, a
+        // stolen password buys unlimited fresh challenges at five guesses each.
+        if let Some(retry_after) = self.locked_until(&c.user).await? {
+            return Err(IdentityError::Throttled { retry_after });
+        }
         let verified = match (proof, &c.webauthn_state) {
             (_, _) if c.next != "mfa" => false,
             (super::Proof::Webauthn(assertion), Some(state)) => {
@@ -309,12 +390,14 @@ impl Runtime {
         };
         if !verified {
             self.count_failure(client.ip.as_deref());
-            self.challenge_failed(&digest, &c).await?;
+            self.challenge_failed(&digest).await?;
+            self.record_failure(&c.user, true).await?;
             return Err(IdentityError::Unauthenticated);
         }
         if self.take_live(kind::CHALLENGE, &digest).await?.is_none() {
             return Err(IdentityError::Unauthenticated);
         }
+        self.store.delete_record(kind::LOCKOUT, &c.user).await?;
         self.local_session(&c, trust, client).await
     }
 
