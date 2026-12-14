@@ -167,6 +167,17 @@ pub fn validate_url(raw: &str, class: TrustClass, policy: &EgressPolicy) -> Resu
         HostPart::Name(name) => check_name(name)?,
     };
     if class == TrustClass::Credential {
+        // The credential class exists to reach instance metadata; that exempts the known
+        // metadata addresses (by IP literal here, by name below, by resolution at connect),
+        // never the always-denied ranges as a whole: an env-named metadata endpoint pointing
+        // at 169.254.x.x other than the metadata services, 0.0.0.0/8 or a reserved range is
+        // still refused.
+        if let Some(ip) = ip
+            && always_denied(ip)
+            && !is_metadata_addr(ip)
+        {
+            return Err(Denied::AlwaysDenied);
+        }
         return Ok(ValidatedUrl {
             scheme,
             host,
@@ -379,9 +390,32 @@ fn candidates(ip: IpAddr) -> Vec<IpAddr> {
     out
 }
 
+/// Well-known instance-metadata addresses: the exact destinations the credential class exists
+/// to reach, carved out of the always-denied ranges that contain them (link-local /16,
+/// carrier-grade NAT, ULA). Everything else in those ranges stays denied for every class.
+fn is_metadata_addr(ip: IpAddr) -> bool {
+    const METADATA_ADDRS: &[IpAddr] = &[
+        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 170, 2)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 170, 23)),
+        IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
+        IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)),
+        IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+        IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x23)),
+        IpAddr::V6(Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
+    ];
+    candidates(ip).iter().any(|a| METADATA_ADDRS.contains(a))
+}
+
 /// Applies the address rules to one resolved address of `host`.
 pub fn check_addr(ip: IpAddr, host: &str, class: TrustClass, policy: &EgressPolicy) -> Result<(), Denied> {
     if class == TrustClass::Credential {
+        // Metadata addresses pass; the rest of the always-denied ranges does not, whatever
+        // name resolved here. (Non-public ranges stay reachable: credential endpoints are
+        // operator-named internal services too.)
+        if always_denied(ip) && !is_metadata_addr(ip) {
+            return Err(Denied::AlwaysDenied);
+        }
         return Ok(());
     }
     let all = candidates(ip);
@@ -491,6 +525,67 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn credential_class_reaches_metadata_but_not_the_always_denied_ranges() {
+        let cred = TrustClass::Credential;
+        let p = EgressPolicy::default();
+        // The metadata services themselves pass, by literal and by resolution.
+        for addr in [
+            "169.254.169.254",
+            "169.254.170.2",
+            "169.254.170.23",
+            "100.100.100.200",
+            "168.63.129.16",
+            "fd00:ec2::254",
+            "fd00:ec2::23",
+            "fd20:ce::254",
+            "::ffff:169.254.169.254",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(check_addr(ip, "h", cred, &p), Ok(()), "{addr}");
+            let url = if addr.contains(':') && !addr.starts_with('[') {
+                format!("http://[{addr}]/")
+            } else {
+                format!("http://{addr}/")
+            };
+            assert!(validate_url(&url, cred, &p).is_ok(), "{addr}");
+        }
+        // The rest of the always-denied ranges does not, by literal or by resolution.
+        for addr in [
+            "169.254.1.1",
+            "169.254.200.7",
+            "0.0.0.0",
+            "0.1.2.3",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "fe80::1",
+            "ff02::1",
+            "::",
+            "64:ff9b::a9fe:0101",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(check_addr(ip, "h", cred, &p), Err(Denied::AlwaysDenied), "{addr}");
+            let url = if addr.contains(':') {
+                format!("http://[{addr}]/")
+            } else {
+                format!("http://{addr}/")
+            };
+            assert_eq!(validate_url(&url, cred, &p), Err(Denied::AlwaysDenied), "{addr}");
+        }
+        // Ordinary operator-named internal credential endpoints still pass.
+        assert_eq!(
+            check_addr("10.0.0.5".parse().unwrap(), "vault.internal", cred, &p),
+            Ok(())
+        );
+        assert_eq!(
+            check_addr("127.0.0.1".parse().unwrap(), "localhost", cred, &p),
+            Ok(())
+        );
+        // Metadata names pass URL validation for this class (resolution is checked above).
+        assert!(validate_url("http://metadata.google.internal/", cred, &p).is_ok());
     }
 
     #[test]
