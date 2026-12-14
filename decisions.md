@@ -34,3 +34,64 @@
 - **Choices considered**: (a) bare percentage only; (b) `value · pct of input` (chosen); (c) separate fact row.
 - **Decision**: Cached input tokens render as `50 · 25% of input` via `formatPercent(input_cache_read / input, 1)`; shown only when `input` is non-null/non-zero.
 - **Reasoning**: `input_cache_read` is a subset of `input` (`crates/antirion-limits/src/usage.rs`), and the model usage view already phrases the same ratio as "prompt cache X% of input". Reusing `formatPercent` keeps rounding consistent; no new fact row keeps the drawer compact.
+
+## 2026-12-13 — Guardrail divert re-checks model allow-list and lifecycle
+
+- **Scope (major)** (`7356b27`, `crates/antirion-pipeline/src/infer/mod.rs`)
+- **Choices considered**: (a) leave divert target unchecked (rejected: a key restricted to model A could be diverted to unallowed model B); (b) re-run `model_allowed` and lifecycle for the divert target (chosen).
+- **Decision**: Divert branch re-checks the target against the key's levels and model lifecycle; fail closed.
+- **Reasoning**: The review found admission ran before the divert replaced the target. Regression test `guardrail_divert` proves an unallowed target is refused.
+
+## 2026-12-13 — config:apply is gated on the derived source, not a query parameter
+
+- **Scope (major)** (`5dd7e78`, `crates/antirion-admin/src/{document,applylock}.rs`)
+- **Choices considered**: (a) trust `?source=` (rejected: any `config:apply` holder could claim `source=console` and skip dual control); (b) derive the source server-side from the route/principal and gate on it (chosen).
+- **Decision**: Governance gate fires on the server-derived source only.
+- **Reasoning**: The bypass was caller-chosen input used as a privilege decision. Test `change_control_apply` covers it.
+
+## 2026-12-13 — Generic users CRUD runs the role-binding grant rules
+
+- **Scope (major)** (`160b0ab`, `crates/antirion-admin/src/resources.rs`)
+- **Choices considered**: (a) strip `role_bindings` from generic user specs (rejected: breaks first-class field writers); (b) run the same `may_grant`/`bindable_at`/own-binding checks as `role_bindings.rs` (chosen).
+- **Decision**: Shared grant validation for embedded bindings on the generic path.
+- **Reasoning**: The dedicated handlers enforced grant rules; the generic CRUD did not, so `users:update` could self-grant a higher role. Test `users_bindings_guard` covers it.
+
+## 2026-12-13 — Own-account mutations require a non-read-only principal and permission
+
+- **Scope (major)** (`279053a`, `crates/antirion-admin/src/{me,mfa.rs}`)
+- **Choices considered**: (a) keep identity+human-only `own_user()` (rejected: read-only personal tokens could mint tokens, change password, delete factors); (b) gate each mutating handler on `!read_only` and an explicit permission (chosen).
+- **Decision**: `own_user`/`personal()` paths check `read_only` as well.
+- **Reasoning**: Read APIs may be exposed to automation; write scope must stay minimal. Test `read_only_token_writes` covers it.
+
+## 2026-12-13 — Client-forged operator marks are stripped at stage entry
+
+- **Scope (minor)** (`dac1e84`, `crates/antirion-guardrails/src/runner/mod.rs`)
+- **Choices considered**: (a) strip at ingress only (rejected: covers input but not provider-supplied marks at output); (b) strip marks when a guardrail stage starts, both input and output (chosen).
+- **Decision**: `run_stage` strips marks on entry; transforms re-insert during the stage. Tests in `runner/mod.rs` cover forged-mark blocking and transform-inserted marks.
+- **Reasoning**: The mark was a body-JSON handshake; forging it exempted segments from input guardrails.
+
+## 2026-12-13 — Ledger amounts are validated at write; PG sums never read as zero
+
+- **Scope (major)** (`b8a80fc`, `crates/antirion-store/src/{ledger,pg/ops,pg/schema}.rs`)
+- **Choices considered**: (a) cast `(b->>'amount')::numeric` inline and keep `unwrap_or(0)` on read (rejected: one bad line aborted batches, decimal sums silently read as 0); (b) validate at write and compare as numeric end-to-end (chosen).
+- **Decision**: Write refuses non-integer amounts with the offending line; read parses strictly.
+- **Reasoning**: Money paths must fail closed; a zeroed sum hides unspent budget.
+
+## 2026-12-13 — Settlement money failures charge the reservation, never $0
+
+- **Scope (major)** (`1ef7a84`, `crates/antirion-limits/src/{cost,price}.rs`, `crates/antirion-pipeline/src/account/*`)
+- **Choices considered**: (a) keep `Err → $0` and `Dec::ZERO` for missing rates with `Exact` status (rejected: unpriced or overflowing usage was billed as exact-zero); (b) missing rate = Approximate, overflow = reservation charge (marked estimated), tier threshold required (chosen).
+- **Decision**: Three fail-open variants closed. Tests: missing-rate unit tests, tier-threshold rejection, end-to-end settlement with a lying upstream.
+- **Reasoning**: Admission bounds were fail-closed; settlement was fail-open. Parity restores the invariant that no realizable charge exceeds the reservation.
+
+## 2026-12-13 — AuthN/AuthZ hardening batch
+
+- **Scope (major)** (`ee80740`, `7c7c836`, `bdefe05`, `1e95410`, `4ddcca9`, `e9e4e35`, `4cb62d7`, `d88443b`, `6821a72`, `1ca7928`, `17e5346`)
+- **Decision**: JWT mappings without claims are rejected; alg whitelist always applies; float time claims that saturate are malformed; outage grace covers only snapshot kids; external-authz cache keys the whole subject; malformed `expires_at` is a config error; bootstrap tokens need ≥32 characters; wrong second factors lock the account with CAS-safe counters; the throttle map is bounded under key rotation; production peppers need 32 bytes; capability flags fail closed; the picker never receives credential headers.
+- **Reasoning**: Empty-claims catch-all mappings, never-verified kids passing during outages, and cache keys ignoring subject inputs all authenticated the wrong identity or decision; the rest harden the same trust boundaries. Tests in `mfa_lockout.rs` and `settlement_overflow.rs`-adjacent suites; JWT/Pepper/caps unit tests.
+
+## 2026-12-13 — Egress, MCP, PG TLS and SMTP hardening batch
+
+- **Scope (major)** (`d3d0c24`, `a79351f`, `18fb88f`, `6d96e6f`, `9d85fcb`, `1ba23a6`, `121c3bb`)
+- **Decision**: Credential-class URLs reach metadata addrs via always-denied rules; MCP SSE events must stay on the server's origin; `token_url` is https-only off loopback with `expires_in` clamped; OpenAPI request URLs cannot change origin or traverse; registry realms must be https off loopback; PostgreSQL verifies certificates by default; SMTP refuses AUTH over plaintext off resolved loopback.
+- **Reasoning**: These were credential-bearing requests that could be steered to metadata endpoints or internal hosts, or intercepted by MITM; each fix keeps the request inside operator-declared trust boundaries.

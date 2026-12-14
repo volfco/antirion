@@ -1,0 +1,35 @@
+# Notes — Antirion (workspace)
+
+## State (2026-12-13)
+- Local `main` == upstream/main + 27 commits after the adversarial review (`ADVERSARIAL-REVIEW.md`, HEAD `a73e508`). 25 review-fix commits + 2 reconciling/release commits; all pushed per user decision (2026-12-13).
+- `ADVERSARIAL-REVIEW.md` remains untracked (user choice).
+- Verified landed: all CRITICAL items C-01…C-07, the authN/authZ hardening batch, the egress/MCP/PG/SMTP hardening batch. Regression tests landed with them.
+- Task order for the remaining findings: highest impact first (user decision, 2026-12-13).
+
+## Task list (todo tool)
+1. Reconcile process gaps (done: console drawer test+decisions commit, decisions.md entries 2026-12-13)
+2. Money/limits lifecycle + settlement coverage ← current
+3. Store durability + split-brain writes
+4. Replay wedge + CDC cursor
+5. Dialect checked arithmetic + missing-usage honesty
+6. Router eligibility predicate
+7. Guardrails + scrubbing
+8. Config/startup + redaction footguns
+9. Admin + console
+10. Streaming/realtime/wasm/concurrency
+11. Auth/egress/SSRF tails (OIDC email_verified, SSO throttle, CLI DNS-rebinding, /models import poisoning, SigV4, Debug redaction, raw URI passthrough)
+12. High-value tests from x-tests gaps
+13. Close out (docs, push per batch, independent review of the full delta)
+
+## Open verification items
+- `put_record_once`: R1 said two autocommit statements; R2 x-concurrency said single-job DELETE+INSERT. R2 note in review wins by method (code read), but not re-read yet — verify before fixing (`crates/antirion-runtime/src/once.rs:15` region).
+- `x-admin-routes` tail unverified: authn-only `/status`, `/openapi.json`; `config:diff` redaction hinges on old-snapshot secret paths.
+- `x-accounting`/`x-xcrash` tails corroborate settlement/ledger findings rather than new ones.
+
+## User decisions (2026-12-13)
+- Order: highest impact first. Commit and push per batch to upstream/main. Subagents for work and independent reviews. Process gaps included (decisions.md entries, notes.md, continue.md); review file itself stays untracked.
+
+## Hypotheses vs verified
+- Verified (code-read + tests): C-01…C-07, authN/authZ batch, egress/MCP/PG/SMTP batch, console cached-tokens view.
+- Verified by absence of fix commit only: every other item in ADVERSARIAL-REVIEW.md is open.
+- Not yet verified: `statement_timeout` 57014 classification site (`crates/antirion-store/src/lib.rs:89`), object ownership key (`objects.rs`), spool/erasure paths, change-control DELETE default-tenant path, idempotency replay paths, CLI login DNS-rebinding (`crates/antirion/src/login.rs`).

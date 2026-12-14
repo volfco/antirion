@@ -1,17 +1,12 @@
 # Continue
 
 ## State
-- `main` tracks `upstream/main` (`volfco/antirion`) — the `origin` fork is dead and unused.
-- Latest on `main`: upstream pricing import + console settings + changelog, playground clock
-  clippy fix, repo-wide `cargo fmt`, a console lint/format cleanup (`pnpm lint`,
-  `format:check` and all 954 console tests green; `cargo fmt --all -- --check` clean), and
-  chat answers always carrying `usage.cost` + cached-token counts (`d8183cc`).
-- **v0.1.2 released** (tag at `a73e508`): reasoning-off is sent or reported dropped, vendor
-  cache aliases fill the native usage field, dev-image workflow fixed. Images:
-  `ghcr.io/volfco/antirion:v0.1.2` (multi-arch, via `release.yml`) and Docker Hub copy via
-  `publish.yml`. Homelab runs it (`kubernetes2/antirion.yaml`). Known red on main, not gating
-  releases: console lint, cargo-deny advisory, collapsible-`if` clippy warnings in merged code.
+- `main` == `upstream/main` + 27 commits after upstream v0.1.2 (tag `a73e508`); all pushed per user decision 2026-12-13. Latest: console cached-token share (`7cc0e3c`) and the adversarial-review fix batches (ledger, settlement, divert, config:apply, users CRUD, read-only tokens, operator marks, authN/authZ, egress/MCP/PG/SMTP).
+- `ADVERSARIAL-REVIEW.md` (2026-12-12 review, HEAD `a73e508`) is the work list. CRITICALs C-01…C-07 are closed. High-impact remainder is being worked highest-impact-first; task list in the todo tool; progress in `notes.md`; rationale in `decisions.md` (entries 2026-12-13).
+- Console request-log drawer shows cached-token share of input (tested; test counts green as of `7cc0e3c`).
+- Known red on main, not gating releases: console lint, cargo-deny advisory, collapsible-`if` clippy warnings in merged code.
 
 ## Next
-- Nothing pending. Follow-ups live in `todo.md` (Fireworks live-shape verification, pruning
-  stale imported prices).
+- Work the remaining findings highest-impact-first: money/limits lifecycle + settlement coverage, then store durability + split-brain writes, replay/CDC, dialect arithmetic + missing-usage honesty, router eligibility predicate, guardrails/scrubbing, config/startup, admin/console, streaming/wasm/concurrency, then auth/egress tails and the x-tests gaps (cache tenant isolation, settlement-overflow E2E, reservation-crash E2E, OIDC E2E, DNS tests, redirect→metadata).
+- Close out: decisions.md/notes.md/continue.md current, each batch pushed, one independent review over the full delta.
+- Verify the conflicting `put_record_once` claim before touching `once.rs` (R1 vs R2 lanes disagree).
