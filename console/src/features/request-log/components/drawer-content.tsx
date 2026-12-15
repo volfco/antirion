@@ -12,7 +12,7 @@ import { api } from '@/lib/api/client';
 import type { LogRecord } from '@/lib/api/types';
 import { cn } from '@/lib/cn';
 import { useNow } from '@/lib/hooks';
-import { formatBytes, formatCount, formatLatency, plural } from '@/lib/format';
+import { formatBytes, formatCount, plural } from '@/lib/format';
 
 import type { GuardrailSpec } from '@/features/safety/rules';
 

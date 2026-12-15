@@ -107,7 +107,7 @@ async fn leases_ledger_lines_and_notifications() {
     };
     let (rows, newest) = b.ledger_since(&epoch, 100).await.unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(newest.ts_us >= 0, true);
+    assert!(newest.ts_us >= 0);
     assert!(b.ledger_since(&newest, 100).await.unwrap().0.is_empty());
     let (keys, last) = b.ledger_keys_since(&epoch, None, 100).await.unwrap();
     let mut ids: Vec<&str> = keys.iter().map(|(id, _)| id.as_str()).collect();

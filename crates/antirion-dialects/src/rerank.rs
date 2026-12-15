@@ -205,8 +205,8 @@ pub fn decode_answer(api: RerankApi, v: &Value, documents: usize) -> Option<Rank
     let (list, score_key) = match api {
         RerankApi::WorkersAi => {
             let inner = workers_ai_peel(v);
-            if let Some(scores) = inner.as_array() {
-                if scores.iter().all(Value::is_number) && scores.len() <= documents {
+            if let Some(scores) = inner.as_array()
+                && scores.iter().all(Value::is_number) && scores.len() <= documents {
                     let results: Vec<Scored> = scores
                         .iter()
                         .enumerate()
@@ -224,7 +224,6 @@ pub fn decode_answer(api: RerankApi, v: &Value, documents: usize) -> Option<Rank
                         meta: None,
                     });
                 }
-            }
             let list = inner
                 .get("response")
                 .and_then(Value::as_array)

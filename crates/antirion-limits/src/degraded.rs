@@ -239,7 +239,7 @@ pub fn local_share(h: &Hold, m: u32, budget_remaining: Option<u128>) -> Option<(
         // (quota/m) so nodes do not overspend against a number nobody confirmed.
         Rule::Budget { period, amount } => {
             local.rule = Rule::Budget {
-                amount: budget_remaining?.min(u128::from(*amount) / m),
+                amount: budget_remaining?.min((*amount) / m),
                 period: *period,
             };
             m

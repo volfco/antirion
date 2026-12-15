@@ -115,6 +115,7 @@ fn browser_bound(headers: &HeaderMap, request_id: &str) -> bool {
 }
 
 /// The public steps: `login` and `metadata` (GET) and `acs` (POST), before any credential.
+#[allow(clippy::too_many_arguments)] // one parameter per transport fact; callers pass them straight through
 pub(crate) async fn public(
     rt: &Runtime,
     name: &str,

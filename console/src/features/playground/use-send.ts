@@ -59,10 +59,11 @@ export function readout(run: Run): Readout {
   const output = run.answer.usage.output;
   const ttft = run.input.stream && run.firstAt !== null ? run.firstAt - run.startedAt : null;
   const endedAt = run.endedAt;
+  const firstAt = run.firstAt;
   const tps =
-    run.input.stream && ttft !== null && endedAt !== null && output != null && output > 0
+    run.input.stream && ttft !== null && endedAt !== null && firstAt !== null && output != null && output > 0
       ? (() => {
-          const generating = endedAt - run.firstAt!;
+          const generating = endedAt - firstAt;
           return generating > 0 ? output / (generating / 1000) : null;
         })()
       : null;

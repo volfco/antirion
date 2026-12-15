@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(eff.base.get(Rate::Input), Some(d(big)));
         assert!(eff.validate_scaling().is_ok());
         assert!(
-            eff.service_tiers.get("priority").is_none(),
+            !eff.service_tiers.contains_key("priority"),
             "the overflowing level contributed nothing"
         );
     }

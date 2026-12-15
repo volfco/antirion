@@ -162,7 +162,7 @@ impl std::fmt::Debug for ProviderRt {
             .field("enabled", &self.enabled)
             .field("method", &self.auth.method())
             .field("keys", &self.keys.len())
-            .field("headers", &(&self.required.len() + self.headers.len()))
+            .field("headers", &(self.required.len() + self.headers.len()))
             .finish_non_exhaustive()
     }
 }

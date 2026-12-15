@@ -118,13 +118,13 @@ fn token_url_transport(doc: &Value, errors: &mut Vec<ConfigError>) {
         let Some(url) = s.pointer("/auth/token_url").and_then(Value::as_str) else {
             continue;
         };
-        let Some(rest) = url.split_once("://").map(|(scheme, rest)| (scheme, rest)) else {
+        let Some((scheme, rest)) = url.split_once("://") else {
             continue;
         };
-        if !rest.0.eq_ignore_ascii_case("http") {
+        if !scheme.eq_ignore_ascii_case("http") {
             continue;
         }
-        let authority = rest.1.split(['/', '?', '#']).next().unwrap_or_default();
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         let host = authority
             .rsplit_once('@')
             .map_or(authority, |(_, h)| h)

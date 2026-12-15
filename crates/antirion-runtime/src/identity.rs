@@ -603,7 +603,7 @@ mod tests {
         for bad in ["next tuesday", "2026-13-40T00:00:00Z", "", "123"] {
             let errors = compile_with_key(json!({"secret": secret, "expires_at": bad})).unwrap_err();
             assert!(
-                errors.iter().any(|e| e.path.to_string() == "keys.k.expires_at"),
+                errors.iter().any(|e| e.path == "keys.k.expires_at"),
                 "{bad:?}: {errors:?}"
             );
         }

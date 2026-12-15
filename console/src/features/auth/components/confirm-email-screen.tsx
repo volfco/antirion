@@ -30,12 +30,9 @@ const PRIMARY = cn(buttonClass('primary'), 'h-10 w-full text-base');
  */
 export function ConfirmEmailScreen() {
   const params = useSearchParams();
-  const fromUrl = params.get('token') ?? '';
-  // The token is held here, not re-read from the URL: once the confirm call has consumed it, the
-  // address bar is scrubbed, and this screen keeps showing the outcome from the held value.
-  const held = useRef<string | null>(null);
-  if (held.current === null) held.current = fromUrl;
-  const token = held.current;
+  // Captured once, not re-read from the URL: once the confirm call has consumed it, the address
+  // bar is scrubbed, and this screen keeps showing the outcome from the held value.
+  const [token] = useState(() => params.get('token') ?? '');
   const status = useSession((s) => s.status);
   const me = useSession((s) => s.me);
   const load = useSession((s) => s.load);

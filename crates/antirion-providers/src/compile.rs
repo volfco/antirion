@@ -306,13 +306,11 @@ fn provider(
             .unwrap_or_default(),
     };
     let mut base_url = p.base_url.clone();
-    if matches!(kind, ProviderType::Preset(Preset::Cloudflare)) {
-        if let Some(id) = account_id.as_deref() {
-            if base_url.is_none() {
+    if matches!(kind, ProviderType::Preset(Preset::Cloudflare))
+        && let Some(id) = account_id.as_deref()
+            && base_url.is_none() {
                 base_url = kind.default_base_url().map(|t| fill(t, &[("account_id", id)]));
             }
-        }
-    }
     Some(ProviderRt {
         name: name.to_owned(),
         kind,

@@ -398,7 +398,7 @@ impl<'r> AttemptPlan<'r> {
                     Some(c) if cx.state.canaries.weight(c, cx.now) == 0 => Some(c.child),
                     _ => None,
                 };
-                return self.bandit_order_excluding(i, spec, experiment.as_deref(), cx, elig, excluded);
+                self.bandit_order_excluding(i, spec, experiment.as_deref(), cx, elig, excluded)
             }
             NodeKind::Weighted {
                 algorithm,

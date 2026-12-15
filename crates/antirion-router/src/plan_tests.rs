@@ -320,7 +320,7 @@ fn cold_least_latency_children_start_their_estimates_together() {
 fn canary_ar(node: &crate::tree::Node) -> Arc<Canary> {
     match &node.kind {
         NodeKind::Weighted { canary: Some(c), .. } => Arc::clone(c),
-        _ => unreachable!(),
+        other => panic!("test helper expects a canary node, got {other:?}"),
     }
 }
 
@@ -345,7 +345,7 @@ fn a_rolled_back_canary_drops_its_candidate_from_the_sticky_arm() {
     let r = weighted_canary_route("rollback");
     let state = RoutingState::default();
     let before = walk_with(&r, &state, 3, Some("sticky-value"), vec![]);
-    assert!(before.first().is_some());
+    assert!(!before.is_empty());
     let node = r.node(0).unwrap();
     let canary = canary_ar(node);
     for _ in 0..20 {

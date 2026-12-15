@@ -3,7 +3,8 @@
 //! preference writes. Reads (token list, factor list) keep working.
 
 use std::net::SocketAddr;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use antirion_core::{Clock, SystemClock};
 
 use antirion::startup::{ServeOptions, start};
 use antirion_testkit::ScratchDir;
@@ -70,15 +71,13 @@ fn cookie_session(addr: SocketAddr, cookie: &str) -> Vec<String> {
 
 fn totp_now(secret_b32: &str) -> String {
     let secret = antirion_identity::otp::base32_decode(secret_b32).unwrap();
-    let step = antirion_identity::otp::step_at(
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64,
-    );
+    let step = antirion_identity::otp::step_at(SystemClock.now().0 / 1_000_000);
     antirion_identity::otp::code(&secret, step)
 }
 
 /// RFC 3339 timestamp `days` from now (UTC), via the civil-from-days algorithm.
 fn rfc3339_in(days: i64) -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + days * 86_400;
+    let secs = SystemClock.now().0 / 1_000_000 + days * 86_400;
     let days = secs.div_euclid(86_400);
     let tod = secs.rem_euclid(86_400);
     let z = days + 719_468;

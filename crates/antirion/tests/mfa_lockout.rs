@@ -4,7 +4,8 @@
 //! correct password is refused until the lockout expires.
 
 use std::net::SocketAddr;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use antirion_core::{Clock, SystemClock};
 
 use antirion::startup::{ServeOptions, start};
 use antirion_testkit::ScratchDir;
@@ -62,9 +63,7 @@ fn bearer(token: &str) -> Vec<String> {
 
 fn totp_now(secret_b32: &str) -> String {
     let secret = antirion_identity::otp::base32_decode(secret_b32).unwrap();
-    let step = antirion_identity::otp::step_at(
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64,
-    );
+    let step = antirion_identity::otp::step_at(SystemClock.now().0 / 1_000_000);
     antirion_identity::otp::code(&secret, step)
 }
 

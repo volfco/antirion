@@ -271,7 +271,7 @@ pub fn worst_case(
         let max_rate = classes.iter().map(|c| class_rate(*c)).max().unwrap_or(Dec::ZERO);
         let nz = classes.iter().filter(|c| class_rate(**c) > Dec::ZERO).count() as u128;
         let a = mul(u128::from(e), max_rate.0)?;
-        add(a, mul(u128::from(nz), ATTO_PER_NUSD)?)
+        add(a, mul(nz, ATTO_PER_NUSD)?)
     };
     let mut units = Units {
         requests: 1,

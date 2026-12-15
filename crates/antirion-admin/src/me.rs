@@ -107,8 +107,8 @@ pub(crate) async fn patch(call: &Call) -> Result<Response, AdminError> {
     let email_conflict = |addr: &str| {
         crate::resources::email_taken(&call.snap.identity.users, &user, &addr.trim().to_lowercase())
     };
-    if email.as_deref().is_some_and(|e| email_conflict(e))
-        || direct_email.as_deref().is_some_and(|e| email_conflict(e))
+    if email.as_deref().is_some_and(&email_conflict)
+        || direct_email.as_deref().is_some_and(email_conflict)
     {
         return Err(
             AdminError::conflict("already_exists", "A user with this email exists.", Vec::new())

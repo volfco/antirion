@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use antirion::startup::{ServeOptions, start};
+use antirion_core::{Clock, SystemClock};
 use antirion_testkit::ScratchDir;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -410,10 +411,7 @@ async fn signing_idp(listener: TcpListener, idp: Arc<SigningIdp>) {
                      "x": URL_SAFE_NO_PAD.encode(idp.kp.public_key().as_ref())}]}),
             )
         } else if path.starts_with("/token") {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs();
+            let now = u64::try_from(SystemClock.now().0 / 1_000_000).unwrap_or(0);
             let claims = json!({
                 "iss": idp.issuer, "aud": "gateway", "sub": "user-1",
                 "email": "oidc.user@example.test", "email_verified": true,

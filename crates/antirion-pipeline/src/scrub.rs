@@ -19,6 +19,8 @@ pub(crate) struct Scrub {
     hosts: Arc<Vec<String>>,
 }
 
+// Scrub patterns are hard-coded; a compile failure must panic loudly at startup, never pass text through.
+#[allow(clippy::expect_used)]
 static CREDENTIALS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"sk-antirion-[A-Za-z0-9_\-]+|ak-antirion-[A-Za-z0-9_\-]+",
@@ -31,6 +33,7 @@ static CREDENTIALS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("hard-coded pattern")
 });
 
+#[allow(clippy::expect_used)]
 static QUERY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)([?&](?:key|api_key|apikey|token|access_token|sig|signature|code|x-amz-signature|x-amz-credential",
@@ -39,12 +42,15 @@ static QUERY: LazyLock<Regex> = LazyLock::new(|| {
     .expect("hard-coded pattern")
 });
 
+#[allow(clippy::expect_used)]
 static USERINFO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(://)[^/@\s]+@").expect("hard-coded pattern"));
 
+#[allow(clippy::expect_used)]
 static IPV4: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b").expect("hard-coded pattern"));
 
+#[allow(clippy::expect_used)]
 static INTERNAL_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:[a-z0-9-]+\.)*[a-z0-9-]+\.(?:internal|local|localhost|corp|lan|intranet|svc|home\.arpa)\b",

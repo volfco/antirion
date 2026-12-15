@@ -338,6 +338,7 @@ pub(crate) const FIRST_GUARD_LINE: u32 = 700;
 
 /// Charges an auxiliary call of the request: a ledger line (priced at once) plus the budget
 /// charges, off the request path. The request record is updated when the caller has it.
+#[allow(clippy::too_many_arguments)] // transport facts passed straight through from `settle`/`decide`
 pub(crate) fn charge_aux(
     rt: &std::sync::Arc<antirion_runtime::Runtime>,
     snap: &std::sync::Arc<antirion_runtime::Snapshot>,

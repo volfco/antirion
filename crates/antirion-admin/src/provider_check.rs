@@ -597,12 +597,12 @@ fn model_value(id: &str, listed: Option<&Listed>, known: Option<ModelInfo>) -> V
             shown.insert(
                 "cache_read".into(),
                 pick(&price.cache_read, known.and_then(|k| k.cache_read.as_ref()))
-                    .map_or(Value::Null, |s| Value::from(s)),
+                    .map_or(Value::Null, Value::from),
             );
             shown.insert(
                 "cache_write".into(),
                 pick(&price.cache_write, known.and_then(|k| k.cache_write.as_ref()))
-                    .map_or(Value::Null, |s| Value::from(s)),
+                    .map_or(Value::Null, Value::from),
             );
             if let Some(v) = &price.reasoning {
                 shown.insert("reasoning".into(), Value::from(v.as_str()));
@@ -900,8 +900,9 @@ pub(crate) async fn models(call: &Call, name: &str) -> Result<Response, AdminErr
         listed = match kept {
             // A cached list does not record whether its walk completed: never prune from it.
             Some(f) => Some((f.models, f.at, false)),
-            None => match Box::pin(list(call, p, listing, None)).await {
-                outcome => match outcome.result {
+            None => {
+                let outcome = Box::pin(list(call, p, listing, None)).await;
+                match outcome.result {
                     Ok(models) => {
                         let complete = outcome.complete;
                         let models = Arc::new(models);
@@ -922,8 +923,8 @@ pub(crate) async fn models(call: &Call, name: &str) -> Result<Response, AdminErr
                         error = Some(f.message);
                         None
                     }
-                },
-            },
+                }
+            }
         };
     }
     let kind = p.kind;

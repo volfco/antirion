@@ -59,6 +59,7 @@ fn object_mut<'a>(parent: &'a mut Map<String, Value>, key: &str) -> Option<&'a m
 /// Each item's completeness flag says whether its listing was read to the end: an incomplete
 /// (page-truncated) listing may write, but must never prune — models on unread pages look
 /// absent (independent review P2).
+#[cfg(test)]
 fn plan(doc: &Value, items: &[(String, Vec<Listed>)]) -> (Value, usize) {
     let items: Vec<(String, Vec<Listed>, bool)> =
         items.iter().map(|(t, m)| (t.clone(), m.clone(), true)).collect();
